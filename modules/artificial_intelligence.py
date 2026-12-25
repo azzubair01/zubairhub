@@ -1,11 +1,14 @@
 import streamlit as st
-from PIL import Image
+
 from modules.styles import render_empty_state, render_footer, render_page_header
 from modules.utils.generative_ai import (
     DEFAULT_MODEL,
     generate_response,
     is_api_key_configured,
 )
+from modules.utils.security import safe_load_image
+
+MAX_CHAT_MESSAGES = 40
 
 
 def _render_chat_tab(selected_model: str) -> None:
@@ -35,8 +38,11 @@ def _render_chat_tab(selected_model: str) -> None:
         )
         chat_image = None
         if chat_image_file is not None:
-            chat_image = Image.open(chat_image_file)
-            st.image(chat_image, caption="Attached image", width=320)
+            try:
+                chat_image = safe_load_image(chat_image_file, max_dim=1600)
+                st.image(chat_image, caption="Attached image", width=320)
+            except Exception:
+                st.error("Could not decode the uploaded image. Please try a valid PNG/JPG file.")
 
     if not st.session_state.ai_chat_history:
         render_empty_state(
@@ -50,13 +56,17 @@ def _render_chat_tab(selected_model: str) -> None:
                     st.badge("Image attached", icon=":material/image:", color="primary")
                 st.markdown(msg["content"])
 
-    user_prompt = st.chat_input("Ask Gemini anything...")
+    user_prompt = st.chat_input("Ask Gemini anything...", max_chars=4000)
     if user_prompt:
         st.session_state.ai_chat_history.append({
             "role": "user",
             "content": user_prompt,
             "has_image": chat_image is not None,
         })
+        # Bound session history to prevent unbounded memory growth
+        if len(st.session_state.ai_chat_history) > MAX_CHAT_MESSAGES:
+            st.session_state.ai_chat_history = st.session_state.ai_chat_history[-MAX_CHAT_MESSAGES:]
+
         with st.chat_message("user"):
             if chat_image is not None:
                 st.badge("Image attached", icon=":material/image:", color="primary")
@@ -66,7 +76,7 @@ def _render_chat_tab(selected_model: str) -> None:
         recent_turns = st.session_state.ai_chat_history[-6:-1]
         if recent_turns:
             context_lines = [
-                f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}"
+                f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content'][:1500]}"
                 for m in recent_turns
             ]
             composed_prompt = (
@@ -91,6 +101,8 @@ def _render_chat_tab(selected_model: str) -> None:
             "role": "assistant",
             "content": reply,
         })
+        if len(st.session_state.ai_chat_history) > MAX_CHAT_MESSAGES:
+            st.session_state.ai_chat_history = st.session_state.ai_chat_history[-MAX_CHAT_MESSAGES:]
 
 
 def _render_race_tab(selected_model: str) -> None:
@@ -105,23 +117,27 @@ def _render_race_tab(selected_model: str) -> None:
             role = st.text_input(
                 "Role — Who should the AI act as?",
                 value="An expert data scientist and educator",
+                max_chars=300,
                 key="race_role",
             )
             action = st.text_input(
                 "Action — What should it do?",
                 value="Explain the concept of generative AI",
+                max_chars=500,
                 key="race_action",
             )
             context = st.text_area(
                 "Context — Background details",
                 value="The reader is a beginner interested in practical real-world applications.",
                 height=90,
+                max_chars=2000,
                 key="race_context",
             )
             expectation = st.text_area(
                 "Expectation — Output format & tone",
                 value="Provide a concise, structured explanation with 3 concrete examples.",
                 height=90,
+                max_chars=1500,
                 key="race_expectation",
             )
 
@@ -152,8 +168,11 @@ def _render_race_tab(selected_model: str) -> None:
 
             image = None
             if uploaded_image is not None:
-                image = Image.open(uploaded_image)
-                st.image(image, caption="Reference image", width="stretch")
+                try:
+                    image = safe_load_image(uploaded_image, max_dim=1600)
+                    st.image(image, caption="Reference image", width="stretch")
+                except Exception:
+                    st.error("Could not decode the uploaded image. Please try a valid PNG/JPG file.")
 
             if generate_clicked:
                 if not full_prompt.strip():
@@ -164,6 +183,7 @@ def _render_race_tab(selected_model: str) -> None:
                             full_prompt,
                             image,
                             model_name=selected_model,
+                            use_cache=(image is None),
                         )
                         st.session_state["race_last_response"] = response_text
                         if response_text.startswith("Error:"):
@@ -191,8 +211,8 @@ def generative_ai() -> None:
 
     if not is_api_key_configured():
         st.warning(
-            "**GEMINI_API_KEY is not configured.** Add `GEMINI_API_KEY` to your local `.env` file "
-            "or Streamlit Cloud **App Settings → Secrets** to enable live AI generation.",
+            "**GEMINI_API_KEY is not configured.** Add `GEMINI_API_KEY` to Streamlit Cloud "
+            "**App Settings → Secrets**, `.env`, or supply your own session key in the sidebar.",
             icon=":material/key:",
         )
 

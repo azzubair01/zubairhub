@@ -1,3 +1,4 @@
+import io
 import os
 
 import networkx as nx
@@ -11,21 +12,32 @@ from modules.styles import (
     render_footer,
     render_page_header,
 )
+from modules.utils.security import sanitize_spreadsheet_df
 
 FAMILY_XLSX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "azzubair_family.xlsx")
 
 
-def _load_family_df() -> pd.DataFrame:
+@st.cache_data
+def _load_base_family_df() -> pd.DataFrame:
+    """Load the base family dataset read-only so visitors cannot corrupt shared disk state."""
     if os.path.exists(FAMILY_XLSX_PATH):
         return pd.read_excel(FAMILY_XLSX_PATH)
     return pd.DataFrame(columns=["Name", "Parent", "Relationship"])
 
 
-def _save_family_df(df: pd.DataFrame) -> None:
-    try:
-        df.to_excel(FAMILY_XLSX_PATH, index=False)
-    except OSError as e:
-        st.warning(f"Changes kept in session; could not write Excel file: {e}")
+def _get_session_family_df() -> pd.DataFrame:
+    """Return the visitor's isolated session copy of the family dataset."""
+    if "session_family_df" not in st.session_state:
+        st.session_state["session_family_df"] = _load_base_family_df().copy()
+    return st.session_state["session_family_df"]
+
+
+def _df_to_excel_bytes(df: pd.DataFrame) -> bytes:
+    buf = io.BytesIO()
+    safe_df = sanitize_spreadsheet_df(df)
+    with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
+        safe_df.to_excel(writer, sheet_name="Family", index=False)
+    return buf.getvalue()
 
 
 def _compute_layout(graph: nx.Graph, layout_name: str) -> dict:
@@ -43,18 +55,19 @@ def family_graph() -> None:
     render_page_header(
         title="Family Graph Explorer",
         subtitle=(
-            "Visualize and interactively maintain Azzubair's family network "
-            "using NetworkX graph layouts and interactive Plotly charts."
+            "Visualize and interactively explore Azzubair's family network using NetworkX "
+            "and Plotly. Edits stay safely isolated to your current session."
         ),
-        tags=["NetworkX", "Interactive Graph", "Live Data Editor"],
+        tags=["NetworkX", "Interactive Graph", "Session Sandbox"],
     )
 
-    family_df = _load_family_df()
+    family_df = _get_session_family_df()
 
-    # Build graph for stats
+    # Drop incomplete rows cleanly before building the graph
+    valid_edges = family_df.dropna(subset=["Name", "Parent"]) if not family_df.empty else family_df
     G = (
-        nx.from_pandas_edgelist(family_df, source="Name", target="Parent", edge_attr=True)
-        if not family_df.empty
+        nx.from_pandas_edgelist(valid_edges, source="Name", target="Parent", edge_attr=True)
+        if not valid_edges.empty
         else nx.Graph()
     )
 
@@ -73,14 +86,14 @@ def family_graph() -> None:
 
     st.space("small")
 
-    # Add Member Form inside clean collapsible expander (prevents reruns while typing)
-    with st.expander("Add a new family member", icon=":material/person_add:", expanded=False):
+    # Add Member Form inside clean collapsible expander (session-isolated)
+    with st.expander("Add a new family member (session-only)", icon=":material/person_add:", expanded=False):
         with st.form("add_family_member_form", clear_on_submit=True):
             c1, c2, c3 = st.columns([1.2, 1.2, 1])
             with c1:
-                name_input = st.text_input("Member Name", placeholder="e.g., AHMAD")
+                name_input = st.text_input("Member Name", placeholder="e.g., AHMAD", max_chars=60)
             with c2:
-                parent_input = st.text_input("Parent Name", placeholder="e.g., AZEMAN")
+                parent_input = st.text_input("Parent Name", placeholder="e.g., AZEMAN", max_chars=60)
             with c3:
                 relationship_input = st.selectbox("Relationship", ["Son", "Daughter"])
 
@@ -94,12 +107,15 @@ def family_graph() -> None:
                 clean_parent = parent_input.strip().upper()
                 if not clean_name or not clean_parent:
                     st.warning("Please enter both Member Name and Parent Name.")
+                elif clean_name == clean_parent:
+                    st.warning("Member Name and Parent Name cannot be identical.")
                 else:
                     new_row = pd.DataFrame(
                         [{"Name": clean_name, "Parent": clean_parent, "Relationship": relationship_input}]
                     )
-                    updated_df = pd.concat([family_df, new_row], ignore_index=True)
-                    _save_family_df(updated_df)
+                    st.session_state["session_family_df"] = pd.concat(
+                        [family_df, new_row], ignore_index=True
+                    )
                     st.toast(f"Added {clean_name} → {clean_parent}", icon=":material/check_circle:")
                     st.rerun()
 
@@ -212,14 +228,31 @@ def family_graph() -> None:
             st.plotly_chart(fig, width="stretch")
 
     with tab_editor:
-        st.caption("Edit cells inline or add/remove rows — changes sync immediately to the graph.")
+        ed_left, ed_mid, ed_right = st.columns([2.2, 1, 1], vertical_alignment="center")
+        with ed_left:
+            st.caption("Edit cells inline — changes apply only to your session and never overwrite shared data.")
+        with ed_mid:
+            if st.button("Reset to default", icon=":material/restart_alt:", width="stretch"):
+                st.session_state["session_family_df"] = _load_base_family_df().copy()
+                st.toast("Family graph reset to default", icon=":material/restart_alt:")
+                st.rerun()
+        with ed_right:
+            st.download_button(
+                label="Download (.xlsx)",
+                data=_df_to_excel_bytes(family_df),
+                file_name="family_graph.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                icon=":material/download:",
+                width="stretch",
+            )
+
         edited_df = st.data_editor(
             family_df,
             num_rows="dynamic",
             width="stretch",
             column_config={
-                "Name": st.column_config.TextColumn("Name", required=True),
-                "Parent": st.column_config.TextColumn("Parent", required=True),
+                "Name": st.column_config.TextColumn("Name", required=True, max_chars=60),
+                "Parent": st.column_config.TextColumn("Parent", required=True, max_chars=60),
                 "Relationship": st.column_config.SelectboxColumn(
                     "Relationship", options=["Son", "Daughter"]
                 ),
@@ -228,8 +261,8 @@ def family_graph() -> None:
         )
 
         if not edited_df.equals(family_df):
-            _save_family_df(edited_df)
-            st.toast("Family table updated", icon=":material/save:")
+            st.session_state["session_family_df"] = edited_df.copy()
+            st.toast("Session graph updated", icon=":material/check_circle:")
             st.rerun()
 
     render_footer(left_text="Interactive NetworkX + Plotly Graph Explorer")

@@ -17,6 +17,13 @@
   - Configured dual Light & Dark themes (`[theme.light]`, `[theme.dark]`, sidebar overrides, Google Fonts `Inter` / `Plus Jakarta Sans` / `JetBrains Mono`, radii, and chart categorical colors) in `.streamlit/config.toml`.
   - Added centralized `modules/styles.py` design system with `st.context.theme`-aware `--zh-*` tokens, smooth `cubic-bezier(0.22, 1, 0.36, 1)` page entrance animations (`zhFadeUp`), animated skill bars, hover micro-interactions, `prefers-reduced-motion` support, and unified Plotly theming.
   - Modernized all 9 feature modules with `st.card`, `st.segmented_control`, `st.pills`, `st.status`, `st.toast`, KPI strips, and responsive tabbed workflows.
+- **Security & Stability Hardening (`ZH-117`)**:
+  - Added `modules/utils/security.py` (`safe_load_image` with `Image.MAX_IMAGE_PIXELS` bomb guard + resolution capping, `sanitize_spreadsheet_df` formula-injection neutralization, `sanitize_filename`, `validate_hex_color`).
+  - Hardened `.streamlit/config.toml` (`maxUploadSize = 20`, `enableXsrfProtection = true`, `enableCORS = true`, `showErrorDetails = "type"`).
+  - Made `DetrObjectDetection` stateless and thread-safe (`Figure` + `FigureCanvasAgg` OO rendering + `_infer_lock`, eliminating cross-user image/state races).
+  - Replaced plaintext shared disk caching (`modules/cache`) in `modules/utils/generative_ai.py` with a bounded in-memory TTL cache, enforced process-wide RPM/RPD rate limiting + per-session caps, added optional session-only BYOK API key support in the sidebar, and sanitized API errors.
+  - Isolated `modules/social_graph.py` edits to `st.session_state` (read-only base Excel load + Reset & sanitized Excel download) to prevent unauthenticated global file mutation and ZIP corruption.
+  - Hardened `bank_parser.py` (15-page PDF cap, disabled caching for user uploads, strict JSON schema validation, safe regex search, CSV formula neutralization), `natural_language.py` (empty-PDF guard + sanitized exports), `fuel_price.py` / `weather_forecast.py` (defensive API schema/numeric coercion + hex color validation), and `personal.py` (resilient date/time parsing + sanitized filenames & Excel exports).
 
 ## Architectural Decisions & Notes
 - **Streamlit Cloud + PyTorch CPU**: Always use `--find-links https://download.pytorch.org/whl/cpu/torch/` (and `torchvision`) rather than `--extra-index-url https://download.pytorch.org/whl/cpu`, because PyTorch's index mirrors older versions of common packages like `requests` which breaks `uv`'s default `first-index` resolution strategy.

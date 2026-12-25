@@ -8,6 +8,7 @@ import streamlit as st
 from PIL import Image
 
 from modules.styles import render_empty_state, render_footer, render_page_header
+from modules.utils.security import safe_load_image, sanitize_filename
 from modules.utils.text_recognition import (
     CONFIG_MAP,
     OCRExtractor,
@@ -59,7 +60,7 @@ def detect_object() -> None:
                     type=["jpg", "jpeg", "png", "webp"],
                 )
                 if uploaded_file is not None:
-                    image_label = os.path.splitext(uploaded_file.name)[0]
+                    image_label = sanitize_filename(os.path.splitext(uploaded_file.name)[0], default="image")
             else:
                 example_images = sorted(
                     f
@@ -68,7 +69,7 @@ def detect_object() -> None:
                 )
                 selected_image = st.selectbox("Select sample image", options=example_images)
                 uploaded_file = os.path.join(OD_DATA_DIR, selected_image)
-                image_label = os.path.splitext(selected_image)[0]
+                image_label = sanitize_filename(os.path.splitext(selected_image)[0], default="image")
 
         with c3:
             threshold = st.slider(
@@ -89,9 +90,9 @@ def detect_object() -> None:
         return
 
     try:
-        img = Image.open(uploaded_file)
-    except Exception as e:
-        st.error(f"Error opening image: {e}")
+        img = safe_load_image(uploaded_file, max_dim=2048)
+    except Exception:
+        st.error("Could not decode the selected image. Please upload a valid JPG, PNG, or WEBP file.")
         return
 
     with st.status("Running DETR ResNet-50 object detection...", expanded=False) as status:
@@ -299,23 +300,22 @@ def extract_text() -> None:
 
     try:
         if image_option == "Upload":
-            suffix = os.path.splitext(uploaded_file.name)[1] or ".png"
-            with NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-                temp_file.write(uploaded_file.getbuffer())
+            img = safe_load_image(uploaded_file, max_dim=2048)
+            with NamedTemporaryFile(delete=False, suffix=".png") as temp_file:
+                img.save(temp_file, format="PNG")
                 temp_file_path = temp_file.name
             target_path = temp_file_path
-            img = Image.open(target_path).copy()
         else:
             target_path = uploaded_file
-            img = Image.open(target_path).copy()
+            img = safe_load_image(target_path, max_dim=2048)
 
         if is_tesseract_available():
             with st.spinner("Running Tesseract OCR..."):
                 text = ocr.extract_text(target_path, config_option).strip()
         else:
             text = ""
-    except Exception as e:
-        st.error(f"Error processing image: {e}")
+    except Exception:
+        st.error("Could not process this image for OCR. Please upload a valid JPG, PNG, or WEBP file.")
     finally:
         if temp_file_path and os.path.exists(temp_file_path):
             try:

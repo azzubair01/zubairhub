@@ -139,8 +139,20 @@ def weather_forecast() -> None:
         )
         return
 
-    df = pd.DataFrame(weather_data).sort_values(by="date").reset_index(drop=True)
-    df["date"] = pd.to_datetime(df["date"])
+    df = pd.DataFrame(weather_data)
+    if "date" not in df.columns:
+        st.error("Unexpected response format from the DOSM weather forecast API.")
+        return
+
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df = df.dropna(subset=["date"]).sort_values(by="date").reset_index(drop=True)
+    if df.empty:
+        st.error("No valid forecast dates were returned for this district.")
+        return
+
+    for temp_col in ("min_temp", "max_temp"):
+        if temp_col in df.columns:
+            df[temp_col] = pd.to_numeric(df[temp_col], errors="coerce")
 
     today_str = datetime.date.today().strftime("%Y-%m-%d")
     today_rows = df[df["date"].dt.strftime("%Y-%m-%d") == today_str]
@@ -171,12 +183,15 @@ def weather_forecast() -> None:
     k1, k2, k3, k4 = st.columns(4)
     min_t = spotlight.get("min_temp")
     max_t = spotlight.get("max_temp")
-    k1.metric("Today Low", f"{min_t}°C" if pd.notna(min_t) else "N/A", "Daily min", delta_color="off")
-    k2.metric("Today High", f"{max_t}°C" if pd.notna(max_t) else "N/A", "Daily max", delta_color="off")
+    peak_val = df["max_temp"].max() if "max_temp" in df.columns else float("nan")
+    trough_val = df["min_temp"].min() if "min_temp" in df.columns else float("nan")
+
+    k1.metric("Today Low", f"{min_t:.0f}°C" if pd.notna(min_t) else "N/A", "Daily min", delta_color="off")
+    k2.metric("Today High", f"{max_t:.0f}°C" if pd.notna(max_t) else "N/A", "Daily max", delta_color="off")
     k3.metric(
         "7-Day Peak",
-        f"{df['max_temp'].max()}°C" if "max_temp" in df else "N/A",
-        f"Low {df['min_temp'].min()}°C" if "min_temp" in df else None,
+        f"{peak_val:.0f}°C" if pd.notna(peak_val) else "N/A",
+        f"Low {trough_val:.0f}°C" if pd.notna(trough_val) else "Range N/A",
         delta_color="off",
     )
     k4.metric("Forecast Days", str(len(df)), "Daily breakdown", delta_color="off")
@@ -184,62 +199,62 @@ def weather_forecast() -> None:
     st.space("small")
 
     # Temperature Range Chart (smooth dual line with shaded range band)
-    fig_temp = go.Figure()
-    fig_temp.add_trace(
-        go.Scatter(
-            x=df["date"],
-            y=df["max_temp"],
-            name="Max Temp (°C)",
-            mode="lines+markers",
-            line=dict(color="#DC2626", width=2.5),
-            marker=dict(size=7),
+    if "max_temp" in df.columns and "min_temp" in df.columns and df[["min_temp", "max_temp"]].notna().any().any():
+        fig_temp = go.Figure()
+        fig_temp.add_trace(
+            go.Scatter(
+                x=df["date"],
+                y=df["max_temp"],
+                name="Max Temp (°C)",
+                mode="lines+markers",
+                line=dict(color="#DC2626", width=2.5),
+                marker=dict(size=7),
+            )
         )
-    )
-    fig_temp.add_trace(
-        go.Scatter(
-            x=df["date"],
-            y=df["min_temp"],
-            name="Min Temp (°C)",
-            mode="lines+markers",
-            fill="tonexty",
-            fillcolor="rgba(15, 118, 110, 0.12)",
-            line=dict(color="#0F766E", width=2.5),
-            marker=dict(size=7),
-        )
-    )
-
-    # Safe ISO string vertical marker for today
-    if not today_rows.empty:
-        fig_temp.add_shape(
-            type="line",
-            x0=today_str,
-            x1=today_str,
-            y0=0,
-            y1=1,
-            yref="paper",
-            line=dict(color="#2563EB", width=1.5, dash="dash"),
-        )
-        fig_temp.add_annotation(
-            x=today_str,
-            y=1,
-            yref="paper",
-            text=" Today ",
-            showarrow=False,
-            yanchor="bottom",
-            font=dict(size=10, color="#FFFFFF"),
-            bgcolor="#2563EB",
-            borderpad=3,
+        fig_temp.add_trace(
+            go.Scatter(
+                x=df["date"],
+                y=df["min_temp"],
+                name="Min Temp (°C)",
+                mode="lines+markers",
+                fill="tonexty",
+                fillcolor="rgba(15, 118, 110, 0.12)",
+                line=dict(color="#0F766E", width=2.5),
+                marker=dict(size=7),
+            )
         )
 
-    fig_temp.update_layout(
-        title=f"Temperature Range — {location}",
-        xaxis_title="Date",
-        yaxis_title="Temperature (°C)",
-        hovermode="x unified",
-        margin=dict(t=65, b=40, l=45, r=25),
-    )
-    apply_plotly_theme(fig_temp, height=380)
-    st.plotly_chart(fig_temp, width="stretch")
+        if not today_rows.empty:
+            fig_temp.add_shape(
+                type="line",
+                x0=today_str,
+                x1=today_str,
+                y0=0,
+                y1=1,
+                yref="paper",
+                line=dict(color="#2563EB", width=1.5, dash="dash"),
+            )
+            fig_temp.add_annotation(
+                x=today_str,
+                y=1,
+                yref="paper",
+                text=" Today ",
+                showarrow=False,
+                yanchor="bottom",
+                font=dict(size=10, color="#FFFFFF"),
+                bgcolor="#2563EB",
+                borderpad=3,
+            )
+
+        fig_temp.update_layout(
+            title=f"Temperature Range — {location}",
+            xaxis_title="Date",
+            yaxis_title="Temperature (°C)",
+            hovermode="x unified",
+            margin=dict(t=65, b=40, l=45, r=25),
+        )
+        apply_plotly_theme(fig_temp, height=380)
+        st.plotly_chart(fig_temp, width="stretch")
 
     # Daily Forecast Breakdown Table (compact widths prevent horizontal clipping)
     st.subheader("Daily Forecast Details")

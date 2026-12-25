@@ -21,6 +21,9 @@ from modules.utils.generative_ai import (
     generate_response,
     is_api_key_configured,
 )
+from modules.utils.security import safe_load_image, sanitize_spreadsheet_df
+
+MAX_PDF_PAGES = 15
 
 SAMPLE_PDF_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -63,15 +66,21 @@ CONSTRAINTS:
 """.strip()
 
 
-def _pdf_bytes_to_images(pdf_bytes: bytes) -> list[Image.Image]:
-    """Render every page of a PDF byte stream to PIL images."""
+def _pdf_bytes_to_images(pdf_bytes: bytes, max_pages: int = MAX_PDF_PAGES) -> tuple[list[Image.Image], int]:
+    """
+    Render up to max_pages of a PDF byte stream to bounded PIL images.
+    Returns (images, total_pages_in_pdf).
+    """
     images: list[Image.Image] = []
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-        for page_index in range(len(doc)):
+        total_pages = len(doc)
+        pages_to_render = min(total_pages, max_pages)
+        for page_index in range(pages_to_render):
             page = doc.load_page(page_index)
             pix = page.get_pixmap(dpi=150)
-            images.append(Image.open(io.BytesIO(pix.tobytes("png"))).copy())
-    return images
+            img = safe_load_image(io.BytesIO(pix.tobytes("png")), max_dim=1800)
+            images.append(img)
+    return images, total_pages
 
 
 def _clean_numeric(val) -> float:
@@ -84,6 +93,31 @@ def _clean_numeric(val) -> float:
         return float(cleaned)
     except ValueError:
         return 0.0
+
+
+def _validate_statement_payload(parsed_data) -> dict:
+    """Validate and normalize untrusted AI JSON output before DataFrame construction."""
+    if isinstance(parsed_data, list):
+        if not all(isinstance(row, dict) for row in parsed_data):
+            raise ValueError("Transactions list must contain JSON objects.")
+        return {"statement_type": "debit", "opening_balance": 0, "transactions": parsed_data}
+
+    if not isinstance(parsed_data, dict):
+        raise ValueError("Expected a JSON object from the AI response.")
+
+    txns = parsed_data.get("transactions")
+    if not isinstance(txns, list) or not all(isinstance(row, dict) for row in txns):
+        raise ValueError("AI response is missing a valid 'transactions' list of objects.")
+
+    stmt_type = str(parsed_data.get("statement_type", "debit")).strip().lower()
+    if stmt_type not in {"credit", "debit"}:
+        stmt_type = "debit"
+
+    return {
+        "statement_type": stmt_type,
+        "opening_balance": parsed_data.get("opening_balance", 0),
+        "transactions": txns,
+    }
 
 
 def _clear_data_source() -> None:
@@ -106,7 +140,7 @@ def bank_statement_parser() -> None:
     if not is_api_key_configured():
         st.warning(
             "**GEMINI_API_KEY is not configured.** You can preview statements now, "
-            "and add `GEMINI_API_KEY` to `.env` or Streamlit Cloud Secrets to run AI extraction.",
+            "and add `GEMINI_API_KEY` to Streamlit Cloud **App Settings → Secrets** or the sidebar to run AI extraction.",
             icon=":material/key:",
         )
 
@@ -132,7 +166,7 @@ def bank_statement_parser() -> None:
 
         if data_source == "Upload Statement":
             uploaded_file = st.file_uploader(
-                "Upload PDF or image statement",
+                f"Upload PDF (up to {MAX_PDF_PAGES} pages) or image statement",
                 type=["png", "jpg", "jpeg", "pdf"],
             )
             if uploaded_file is not None:
@@ -143,23 +177,30 @@ def bank_statement_parser() -> None:
                     st.session_state.last_uploaded_file_key = file_key
                     try:
                         if uploaded_file.type.startswith("image"):
-                            st.session_state.bank_images = [Image.open(uploaded_file).copy()]
+                            st.session_state.bank_images = [safe_load_image(uploaded_file, max_dim=1800)]
                         elif uploaded_file.type == "application/pdf":
                             with st.spinner("Rendering PDF pages..."):
-                                st.session_state.bank_images = _pdf_bytes_to_images(uploaded_file.read())
+                                imgs, total_pages = _pdf_bytes_to_images(uploaded_file.read())
+                                st.session_state.bank_images = imgs
+                                if total_pages > MAX_PDF_PAGES:
+                                    st.warning(
+                                        f"PDF has {total_pages} pages; capped to the first {MAX_PDF_PAGES} pages "
+                                        "to protect server memory and API payload limits."
+                                    )
                         else:
                             st.error("Unsupported file type.")
-                    except Exception as e:
-                        st.error(f"Error processing file: {e}")
+                    except Exception:
+                        st.error("Could not decode the uploaded statement. Please verify the file is valid.")
         else:
             # Automatically load masked sample on selection for zero-friction demoing
             if not st.session_state.bank_images:
                 if os.path.exists(SAMPLE_PDF_PATH):
                     try:
                         with open(SAMPLE_PDF_PATH, "rb") as f:
-                            st.session_state.bank_images = _pdf_bytes_to_images(f.read())
-                    except Exception as e:
-                        st.error(f"Error loading masked sample: {e}")
+                            imgs, _ = _pdf_bytes_to_images(f.read())
+                            st.session_state.bank_images = imgs
+                    except Exception:
+                        st.error("Error loading masked sample PDF.")
                 else:
                     st.error("Sample PDF not found at `modules/bank_data/bank_statement_example.pdf`.")
             st.caption("Privacy-safe synthetic statement loaded automatically (60 transactions across May–June).")
@@ -173,54 +214,58 @@ def bank_statement_parser() -> None:
                 disabled=not st.session_state.bank_images,
             )
 
-    # Run Gemini analysis
+    # Run Gemini analysis (never cache uploaded user financial statements!)
     if analyze_clicked:
         images = st.session_state.get("bank_images", [])
         if not images:
             st.warning("Please upload a statement or select the masked sample first.")
         else:
             selected_model = st.session_state.get("selected_model", DEFAULT_MODEL)
+            is_sample = data_source == "Use Masked Sample"
             with st.status(f"Analyzing {len(images)} page(s) with {selected_model}...", expanded=True) as status:
                 st.write("Sending rendered statement pages to Gemini Vision...")
                 result = generate_response(
                     ANALYSIS_PROMPT,
                     images,
                     model_name=selected_model,
+                    use_cache=is_sample,
                 )
 
-                json_str = result.strip()
-                if json_str.startswith("```json"):
-                    json_str = json_str[7:]
-                elif json_str.startswith("```"):
-                    json_str = json_str[3:]
-                if json_str.endswith("```"):
-                    json_str = json_str[:-3]
-                json_str = json_str.strip()
+                if result.startswith("Error:"):
+                    status.update(label="Analysis failed", state="error", expanded=True)
+                    st.error(result)
+                else:
+                    json_str = result.strip()
+                    if json_str.startswith("```json"):
+                        json_str = json_str[7:]
+                    elif json_str.startswith("```"):
+                        json_str = json_str[3:]
+                    if json_str.endswith("```"):
+                        json_str = json_str[:-3]
+                    json_str = json_str.strip()
 
-                try:
-                    parsed_data = json.loads(json_str)
-                    if isinstance(parsed_data, dict) and "statement_type" not in parsed_data:
-                        parsed_data["statement_type"] = "debit"
-                    st.session_state.analysis_result = parsed_data
-                    status.update(label="Extraction complete", state="complete", expanded=False)
-                    st.toast("Bank statement analyzed!", icon=":material/check_circle:")
-                except Exception as e:
-                    status.update(label="Could not parse JSON response", state="error", expanded=True)
-                    st.error(f"Error parsing AI response as JSON: {e}")
-                    with st.expander("Inspect raw model response", expanded=False):
-                        st.code(result)
+                    try:
+                        parsed_raw = json.loads(json_str)
+                        validated = _validate_statement_payload(parsed_raw)
+                        st.session_state.analysis_result = validated
+                        status.update(label="Extraction complete", state="complete", expanded=False)
+                        st.toast("Bank statement analyzed!", icon=":material/check_circle:")
+                    except (json.JSONDecodeError, ValueError) as e:
+                        status.update(label="Could not parse structured JSON", state="error", expanded=True)
+                        st.error(f"AI response did not match the expected transaction schema: {e}")
 
     # Display results or preview
     if st.session_state.analysis_result:
-        raw_res = st.session_state.analysis_result
-        if isinstance(raw_res, dict) and "transactions" in raw_res:
-            df = pd.DataFrame(raw_res["transactions"])
-            opening_balance_val = raw_res.get("opening_balance", 0)
-            statement_type = raw_res.get("statement_type", "debit")
-        else:
-            df = pd.DataFrame(raw_res)
-            opening_balance_val = 0
-            statement_type = "debit"
+        try:
+            normalized = _validate_statement_payload(st.session_state.analysis_result)
+        except ValueError as e:
+            st.error(f"Invalid analysis data: {e}")
+            st.session_state.analysis_result = None
+            return
+
+        df = pd.DataFrame(normalized["transactions"])
+        opening_balance_val = normalized["opening_balance"]
+        statement_type = normalized["statement_type"]
 
         if df.empty:
             st.warning("No transactions were detected in this statement.")
@@ -310,7 +355,6 @@ def bank_statement_parser() -> None:
                     apply_plotly_theme(fig_bal, height=380)
                     st.plotly_chart(fig_bal, width="stretch")
 
-                    # Daily cashflow bar chart
                     daily_flow = (
                         plot_df.groupby("Date")[["Credit", "Debit"]]
                         .sum()
@@ -332,28 +376,30 @@ def bank_statement_parser() -> None:
                         st.plotly_chart(fig_flow, width="stretch")
                 else:
                     render_empty_state("No valid dates", "Transactions did not contain parseable dates for plotting.")
-            except Exception as chart_err:
-                st.warning(f"Could not generate chart: {chart_err}")
+            except Exception:
+                st.warning("Could not generate chart for the extracted dates.")
 
         with tab_table:
             search_query = st.text_input(
                 "Filter transactions",
                 placeholder="Search by description (e.g., Salary, Grocery, Transfer)...",
+                max_chars=120,
                 label_visibility="collapsed",
             )
             filtered_view = display_df
             if search_query:
                 mask = filtered_view["Transaction Description"].astype(str).str.contains(
-                    search_query, case=False, na=False
+                    re.escape(search_query), case=False, na=False
                 )
                 filtered_view = filtered_view[mask]
 
             st.dataframe(filtered_view, width="stretch", hide_index=True)
 
-            csv_data = filtered_view.to_csv(index=False).encode("utf-8")
+            # Neutralize spreadsheet formula prefixes before exporting untrusted AI text to CSV
+            safe_csv = sanitize_spreadsheet_df(filtered_view).to_csv(index=False).encode("utf-8")
             st.download_button(
                 label="Download Transactions (CSV)",
-                data=csv_data,
+                data=safe_csv,
                 file_name="bank_statement_analysis.csv",
                 mime="text/csv",
                 icon=":material/download:",
@@ -378,7 +424,7 @@ def bank_statement_parser() -> None:
         )
 
     render_footer(
-        left_text="AI extraction powered by Google Gemini",
+        left_text="AI extraction powered by Google Gemini · Uploaded statements are never cached to disk",
         source_label="Sample Generator",
         source_url="https://github.com/azzubair01/zubairhub/blob/main/generate_masked_pdf.py",
     )

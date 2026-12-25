@@ -13,6 +13,7 @@ from modules.styles import (
     render_footer,
     render_page_header,
 )
+from modules.utils.security import sanitize_filename, sanitize_spreadsheet_df
 
 REQUIRED_COLUMNS = [
     "Notification Date",
@@ -35,76 +36,90 @@ REQUIRED_COLUMNS = [
 
 def _dataframe_to_excel_bytes(dataframe: pd.DataFrame) -> bytes:
     buffer = io.BytesIO()
+    safe_df = sanitize_spreadsheet_df(dataframe)
     with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
-        dataframe.to_excel(writer, sheet_name="Sheet1", index=False)
+        safe_df.to_excel(writer, sheet_name="Sheet1", index=False)
     return buffer.getvalue()
+
+
+def _parse_date_safe(val, fmt: str = "%d.%m.%Y"):
+    """Parse a SAP date value safely; return '-' on missing/Not Applicable/malformed cells."""
+    if pd.isna(val):
+        return "-"
+    if isinstance(val, (datetime, pd.Timestamp)):
+        return val
+    raw = str(val).strip()
+    if not raw or raw.lower() in {"not applicable", "nan", "nat", "-"}:
+        return "-"
+    try:
+        return datetime.strptime(raw, fmt)
+    except ValueError:
+        parsed = pd.to_datetime(raw, dayfirst=True, errors="coerce")
+        return "-" if pd.isna(parsed) else parsed.to_pydatetime()
+
+
+def _parse_time_safe(val):
+    """Parse a SAP HH:MM:SS time value safely; normalize 24:00:00 and handle blanks."""
+    if pd.isna(val):
+        return "-"
+    if isinstance(val, (datetime, pd.Timestamp)):
+        return val
+    raw = str(val).strip().replace("24:00:00", "00:00:00")
+    if not raw or raw.lower() in {"not applicable", "nan", "nat", "-"}:
+        return "-"
+    try:
+        return datetime.strptime(raw, "%H:%M:%S")
+    except ValueError:
+        parsed = pd.to_datetime(raw, errors="coerce")
+        return "-" if pd.isna(parsed) else parsed.to_pydatetime()
+
+
+def _combine_dt(date_val, time_val):
+    if date_val == "-" or time_val == "-" or pd.isna(date_val) or pd.isna(time_val):
+        return "-"
+    try:
+        return datetime.strptime(
+            f"{date_val.strftime('%Y-%m-%d')} {time_val.strftime('%H:%M:%S')}",
+            "%Y-%m-%d %H:%M:%S",
+        )
+    except Exception:
+        return "-"
 
 
 def _transform_dataframe(df_raw: pd.DataFrame) -> pd.DataFrame:
     df = df_raw.copy()
-    df["Notification Date"] = pd.to_datetime(df["Notification Date"])
-    df["Notification Time"] = pd.to_datetime(df["Notification Time"], format="%H:%M:%S")
+    df["Notification Date"] = pd.to_datetime(df["Notification Date"], errors="coerce")
+    df["Notification Time"] = df["Notification Time"].apply(_parse_time_safe)
     df["Call Log"] = df.apply(
-        lambda x: datetime.strptime(
-            f'{x["Notification Date"].strftime("%Y-%m-%d")} {x["Notification Time"].strftime("%H:%M:%S")}',
-            "%Y-%m-%d %H:%M:%S",
-        ),
+        lambda x: _combine_dt(x["Notification Date"], x["Notification Time"]),
         axis=1,
     )
 
-    df["First OSR Start Time"] = df["First OSR Start Time"].astype(str)
-    df["Last OSR Finish Date"] = df["Last OSR Finish Date"].astype(str)
-    df["Last OSR Finish Time"] = df["Last OSR Finish Time"].astype(str)
-
-    df["First OSR Start Date"] = df["First OSR Start Date"].apply(
-        lambda x: "-" if str(x) == "Not Applicable" else datetime.strptime(str(x), "%d.%m.%Y")
-    )
-    df["First OSR Start Time"] = df["First OSR Start Time"].str.replace(
-        "24:00:00", "00:00:00", regex=False
-    )
-    df["First OSR Start Time"] = df["First OSR Start Time"].apply(
-        lambda x: "-" if x == "Not Applicable" else datetime.strptime(x, "%H:%M:%S")
-    )
-
-    df["Last OSR Finish Date"] = df["Last OSR Finish Date"].apply(
-        lambda x: "-" if x == "Not Applicable" else datetime.strptime(x, "%d.%m.%Y")
-    )
-    df["Last OSR Finish Time"] = df["Last OSR Finish Time"].str.replace(
-        "24:00:00", "00:00:00", regex=False
-    )
-    df["Last OSR Finish Time"] = df["Last OSR Finish Time"].apply(
-        lambda x: "-" if x == "Not Applicable" else datetime.strptime(x, "%H:%M:%S")
-    )
+    df["First OSR Start Date"] = df["First OSR Start Date"].apply(_parse_date_safe)
+    df["First OSR Start Time"] = df["First OSR Start Time"].apply(_parse_time_safe)
+    df["Last OSR Finish Date"] = df["Last OSR Finish Date"].apply(_parse_date_safe)
+    df["Last OSR Finish Time"] = df["Last OSR Finish Time"].apply(_parse_time_safe)
 
     df["CSE OSR"] = df.apply(
-        lambda x: "-"
-        if x["First OSR Start Date"] == "-"
-        else datetime.strptime(
-            f'{x["First OSR Start Date"].strftime("%Y-%m-%d")} {x["First OSR Start Time"].strftime("%H:%M:%S")}',
-            "%Y-%m-%d %H:%M:%S",
-        ),
+        lambda x: _combine_dt(x["First OSR Start Date"], x["First OSR Start Time"]),
         axis=1,
     )
     df["Job Done"] = df.apply(
-        lambda x: "-"
-        if x["Last OSR Finish Date"] == "-"
-        else datetime.strptime(
-            f'{x["Last OSR Finish Date"].strftime("%Y-%m-%d")} {x["Last OSR Finish Time"].strftime("%H:%M:%S")}',
-            "%Y-%m-%d %H:%M:%S",
-        ),
+        lambda x: _combine_dt(x["Last OSR Finish Date"], x["Last OSR Finish Time"]),
         axis=1,
     )
 
-    df["Customer Name1"] = df["Customer Name1"].fillna("")
+    df["Customer Name1"] = df["Customer Name1"].fillna("").astype(str)
+    df["Functional Location Description"] = df["Functional Location Description"].fillna("").astype(str)
     df["Customer Name1"] = df.apply(
         lambda x: x["Functional Location Description"]
-        if x["Customer Name1"] == ""
+        if x["Customer Name1"].strip() == ""
         else x["Customer Name1"],
         axis=1,
     )
-    df["Customer Name1"] = df["Customer Name1"].str.replace("Hosp Kemaman", "Hospital Kemaman")
+    df["Customer Name1"] = df["Customer Name1"].str.replace("Hosp Kemaman", "Hospital Kemaman", regex=False)
     df["Customer Name1"] = df["Customer Name1"].str.replace(
-        "Universiti Putra Malaysia-Serdang", "Hospital Pengajar UPM Serdang"
+        "Universiti Putra Malaysia-Serdang", "Hospital Pengajar UPM Serdang", regex=False
     )
     df["Scanning Affected, (x)"] = ""
     df["Downtime, hr (D-A)"] = 0
@@ -151,13 +166,18 @@ def transform_sap_data() -> None:
                 )
                 return
 
+            if df_raw.empty:
+                status.update(label="Workbook is empty", state="error", expanded=True)
+                st.warning("The uploaded `Sheet1` contains 0 rows.")
+                return
+
             df_clean = _transform_dataframe(df_raw)
             status.update(
                 label=f"Processed {len(df_clean):,} notifications successfully",
                 state="complete",
             )
-    except Exception as e:
-        st.error(f"Could not process SAP workbook: {e}")
+    except Exception:
+        st.error("Could not process this SAP Excel file. Ensure `Sheet1` exists and is a valid workbook.")
         return
 
     df_agg = (
@@ -226,9 +246,10 @@ def transform_sap_data() -> None:
     with tab_exports:
         hospital_list = df_agg["Customer Name1"].tolist()
 
-        # Build a single convenience ZIP of all hospital workbooks
+        # Build a single convenience ZIP of all hospital workbooks with sanitized filenames
         zip_buf = io.BytesIO()
-        hospital_files: dict[str, bytes] = {}
+        hospital_files: dict[str, tuple[str, bytes]] = {}
+        used_names: dict[str, int] = {}
         with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for hospital in hospital_list:
                 df_temp = (
@@ -238,9 +259,12 @@ def transform_sap_data() -> None:
                     .rename(columns=renamed_cols)
                 )
                 xlsx_bytes = _dataframe_to_excel_bytes(df_temp)
-                hospital_files[hospital] = xlsx_bytes
-                safe_name = "".join(ch if ch.isalnum() or ch in " -_" else "_" for ch in str(hospital)).strip()
-                zf.writestr(f"{safe_name or 'site'}.xlsx", xlsx_bytes)
+                stem = sanitize_filename(str(hospital), default="site")
+                used_names[stem] = used_names.get(stem, 0) + 1
+                unique_stem = f"{stem}_{used_names[stem]}" if used_names[stem] > 1 else stem
+                filename = f"{unique_stem}.xlsx"
+                hospital_files[hospital] = (filename, xlsx_bytes)
+                zf.writestr(filename, xlsx_bytes)
 
         st.download_button(
             label=f"Download All {len(hospital_list)} Workbooks (.zip)",
@@ -256,6 +280,7 @@ def transform_sap_data() -> None:
         filter_site = st.text_input(
             "Filter sites",
             placeholder="Search hospital or customer name...",
+            max_chars=120,
             label_visibility="collapsed",
         )
         visible_hospitals = [
@@ -264,17 +289,20 @@ def transform_sap_data() -> None:
 
         for row_start in range(0, len(visible_hospitals), 2):
             row_cols = st.columns(2, gap="medium")
-            for col, hospital in zip(row_cols, visible_hospitals[row_start : row_start + 2]):
+            for idx, (col, hospital) in enumerate(
+                zip(row_cols, visible_hospitals[row_start : row_start + 2])
+            ):
                 count = int(df_agg.loc[df_agg["Customer Name1"] == hospital, "Notification"].iloc[0])
+                safe_fname, data_bytes = hospital_files[hospital]
                 with col:
                     st.download_button(
                         label=f"{hospital} ({count})",
-                        data=hospital_files[hospital],
-                        file_name=f"{hospital}.xlsx",
+                        data=data_bytes,
+                        file_name=safe_fname,
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         icon=":material/download:",
                         width="stretch",
-                        key=f"sap_dl_{hospital}",
+                        key=f"sap_dl_{row_start + idx}_{safe_fname}",
                     )
 
     render_footer(left_text="Excel ETL powered by pandas + xlsxwriter")

@@ -7,6 +7,7 @@ from streamlit_pdf_viewer import pdf_viewer
 
 from modules.styles import render_empty_state, render_footer, render_page_header
 from modules.utils.document_parser import PDFExtractor
+from modules.utils.security import sanitize_filename, sanitize_spreadsheet_df
 
 NLP_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nlp_data")
 
@@ -46,7 +47,7 @@ def parse_document() -> None:
                     with NamedTemporaryFile(delete=False, suffix=".pdf") as temp_file:
                         temp_file.write(uploaded_file.getbuffer())
                         file_path = temp_file.name
-                    file_label = os.path.splitext(uploaded_file.name)[0]
+                    file_label = sanitize_filename(os.path.splitext(uploaded_file.name)[0], default="document")
                     is_temp = True
             else:
                 example_docs = sorted(
@@ -54,7 +55,7 @@ def parse_document() -> None:
                 )
                 selected_doc = st.selectbox("Select sample PDF", options=example_docs)
                 file_path = os.path.join(NLP_DATA_DIR, selected_doc)
-                file_label = os.path.splitext(selected_doc)[0]
+                file_label = sanitize_filename(os.path.splitext(selected_doc)[0], default="document")
 
     if not file_path:
         render_empty_state(
@@ -70,6 +71,10 @@ def parse_document() -> None:
 
         with PDFExtractor(file_path) as pdf_extractor:
             num_pages = pdf_extractor.total_pages
+            if num_pages < 1:
+                st.warning("This PDF document contains 0 pages.")
+                return
+
             page_col, stat_col = st.columns([1, 3], vertical_alignment="center")
             with page_col:
                 page_num = st.selectbox(
@@ -134,12 +139,10 @@ def parse_document() -> None:
                         for idx, raw_table in enumerate(extracted_tables, start=1):
                             if not raw_table:
                                 continue
-                            # Use first row as header when valid and distinct
                             if len(raw_table) > 1 and all(
                                 cell is not None and str(cell).strip() for cell in raw_table[0]
                             ):
                                 cols = [str(c).strip() for c in raw_table[0]]
-                                # Disambiguate duplicate header names
                                 seen: dict[str, int] = {}
                                 unique_cols = []
                                 for c in cols:
@@ -151,9 +154,10 @@ def parse_document() -> None:
 
                             st.caption(f"Table {idx} · {len(table_df)} rows × {len(table_df.columns)} columns")
                             st.dataframe(table_df, width="stretch", hide_index=True)
+                            safe_csv = sanitize_spreadsheet_df(table_df).to_csv(index=False).encode("utf-8")
                             st.download_button(
                                 label=f"Download Table {idx} (CSV)",
-                                data=table_df.to_csv(index=False).encode("utf-8"),
+                                data=safe_csv,
                                 file_name=f"{file_label}_page{page_num}_table{idx}.csv",
                                 mime="text/csv",
                                 icon=":material/download:",
@@ -165,8 +169,8 @@ def parse_document() -> None:
                             "Try selecting another page or uploading a PDF containing structured tables.",
                         )
 
-    except Exception as e:
-        st.error(f"Error opening document: {e}")
+    except Exception:
+        st.error("Could not open or parse this PDF file. Please verify it is a valid, unencrypted PDF.")
     finally:
         if is_temp and file_path and os.path.exists(file_path):
             try:

@@ -1,3 +1,11 @@
+[server]
+maxUploadSize = 20
+enableXsrfProtection = true
+enableCORS = true
+
+[client]
+showErrorDetails = "type"
+
 [theme]
 base = "light"
 font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"

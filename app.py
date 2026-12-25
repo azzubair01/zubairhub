@@ -3,9 +3,10 @@ from modules.setup import initialise_page, render_sidebar_profile
 from modules.utils.generative_ai import (
     AVAILABLE_MODELS,
     DEFAULT_MODEL,
-    MODEL_QUOTAS,
+    get_effective_quota,
     initialise_quotas,
     is_api_key_configured,
+    using_custom_api_key,
 )
 
 initialise_page(
@@ -175,20 +176,30 @@ with st.sidebar:
         selected_model_id = AVAILABLE_MODELS[selected_display]
         st.session_state.selected_model = selected_model_id
 
-        if is_api_key_configured():
+        if using_custom_api_key():
+            st.badge("Custom key active", icon=":material/key:", color="primary")
+        elif is_api_key_configured():
             st.badge("API key ready", icon=":material/check_circle:", color="green")
         else:
             st.badge("API key missing", icon=":material/warning:", color="orange")
 
-        quota = st.session_state.get("quota_usage", {}).get(selected_model_id)
-        if quota:
-            total_rpd = quota.get("RPD_total", MODEL_QUOTAS.get(selected_model_id, {}).get("RPD", 250))
-            pct = (quota["RPD_left"] / total_rpd) * 100 if total_rpd else 0.0
-            st.metric(
-                "Session Quota (RPD)",
-                f"{quota['RPD_left']} / {total_rpd}",
-                f"{pct:.0f}% left",
-                delta_color="off",
+        remaining_rpd, total_rpd = get_effective_quota(selected_model_id)
+        pct = (remaining_rpd / total_rpd) * 100 if total_rpd else 0.0
+        st.metric(
+            "Quota Left (RPD)" if not using_custom_api_key() else "Custom Key Quota",
+            f"{remaining_rpd} / {total_rpd}" if not using_custom_api_key() else "Own key",
+            f"{pct:.0f}% shared pool" if not using_custom_api_key() else "Session-only",
+            delta_color="off",
+        )
+
+        with st.popover("Use your own API key", icon=":material/key:", width="stretch"):
+            st.caption("Stored only in your current browser session — never written to disk or shared.")
+            st.text_input(
+                "Gemini API Key",
+                type="password",
+                key="user_gemini_api_key",
+                placeholder="AIza...",
+                help="Overrides the shared app key for this session only.",
             )
 
 active_page.run()

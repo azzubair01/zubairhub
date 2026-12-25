@@ -14,6 +14,7 @@ from modules.styles import (
     render_footer,
     render_page_header,
 )
+from modules.utils.security import validate_hex_color
 
 FUEL_COLORS = {
     "RON95": "#0F766E",
@@ -32,8 +33,10 @@ def fetch_fuel_data() -> list[dict]:
     try:
         response = requests.get(full_url, timeout=15)
         response.raise_for_status()
-        return response.json().get("data", [])
-    except requests.exceptions.RequestException as e:
+        payload = response.json()
+        data = payload.get("data", []) if isinstance(payload, dict) else []
+        return data if isinstance(data, list) else []
+    except (requests.exceptions.RequestException, ValueError) as e:
         logging.error(f"Fuel API Error: {e}")
         return []
 
@@ -74,8 +77,19 @@ def fuel_price() -> None:
         return
 
     df = pd.DataFrame(fuel_data)
-    df["date"] = pd.to_datetime(df["date"])
-    df = df.sort_values("date").reset_index(drop=True)
+    if "date" not in df.columns:
+        st.error("Unexpected response format from the DOSM fuel price API.")
+        return
+
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df = df.dropna(subset=["date"]).sort_values("date").reset_index(drop=True)
+    if df.empty:
+        st.error("No valid fuel price records were returned.")
+        return
+
+    available_fuels = [col for col in ["ron95", "ron97", "diesel"] if col in df.columns]
+    for col in available_fuels:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
     # Latest Prices KPI Strip with week-over-week delta
     latest = df.iloc[-1]
@@ -145,10 +159,10 @@ def fuel_price() -> None:
         with f3:
             selected_fuels = st.pills(
                 "Fuel types",
-                options=["ron95", "ron97", "diesel"],
-                default=["ron95", "ron97", "diesel"],
+                options=available_fuels,
+                default=available_fuels,
                 selection_mode="multi",
-                format_func=lambda x: {"ron95": "RON95", "ron97": "RON97", "diesel": "Diesel"}[x],
+                format_func=lambda x: {"ron95": "RON95", "ron97": "RON97", "diesel": "Diesel"}.get(x, x),
             )
 
         ev_c1, ev_c2 = st.columns([1, 2.5], vertical_alignment="center")
@@ -173,7 +187,10 @@ def fuel_price() -> None:
     active_events: list[dict] = []
     if show_events and events:
         for ev in events:
-            ev_d = pd.to_datetime(ev["date"]).date()
+            ev_ts = pd.to_datetime(ev.get("date"), errors="coerce")
+            if pd.isna(ev_ts):
+                continue
+            ev_d = ev_ts.date()
             if start_d <= ev_d <= end_d:
                 if selected_category == "All Categories" or ev.get("category") == selected_category:
                     active_events.append(ev)
@@ -217,7 +234,7 @@ def fuel_price() -> None:
         # Native Plotly shapes + 3-tier staggered annotations anchored to paper coordinates
         yshifts = [2, 22, 42]
         for i, ev in enumerate(active_events):
-            ev_color = ev.get("color", "#64748B")
+            ev_color = validate_hex_color(ev.get("color"), fallback="#64748B")
             ev_badge = ev.get("badge", ev.get("title", ""))
             ev_title = ev.get("title", "")
             ev_date = ev.get("date")
@@ -271,11 +288,11 @@ def fuel_price() -> None:
                     expanded=True,
                 ):
                     for ev in active_events:
-                        badge = html.escape(ev.get("badge", ""))
-                        title = html.escape(ev.get("title", ""))
-                        date_str = html.escape(ev.get("date", ""))
-                        desc = html.escape(ev.get("description", ""))
-                        color = ev.get("color", "#0F766E")
+                        badge = html.escape(str(ev.get("badge", "")))
+                        title = html.escape(str(ev.get("title", "")))
+                        date_str = html.escape(str(ev.get("date", "")))
+                        desc = html.escape(str(ev.get("description", "")))
+                        color = validate_hex_color(ev.get("color"), fallback="#0F766E")
                         st.markdown(
                             f"""
                             <div class="zh-timeline-item" style="border-left-color: {color};">

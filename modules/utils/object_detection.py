@@ -1,11 +1,15 @@
 import io
 import logging
-import numpy as np
+import threading
+
 import torch
-from PIL import Image
-from matplotlib import pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 from matplotlib.patches import FancyBboxPatch
-from transformers import DetrImageProcessor, DetrForObjectDetection
+from PIL import Image
+from transformers import DetrForObjectDetection, DetrImageProcessor
+
+from modules.utils.security import safe_load_image
 
 # Suppress unnecessary model loading warnings
 logging.getLogger("transformers.modeling_utils").setLevel(logging.ERROR)
@@ -26,49 +30,25 @@ BOX_PALETTE = [
 
 
 class DetrObjectDetection:
+    """
+    Thread-safe, stateless wrapper around pretrained DETR ResNet-50.
+    Safe to share across concurrent Streamlit sessions via @st.cache_resource.
+    """
+
     def __init__(self, model_name: str = "facebook/detr-resnet-50", threshold: float = 0.85):
-        # Load the pretrained DETR model and processor
         self.processor = DetrImageProcessor.from_pretrained(model_name)
         self.model = DetrForObjectDetection.from_pretrained(model_name)
-        self.threshold = threshold
-
-    def load_image(self, uploaded_file: Image.Image) -> Image.Image:
-        # Open the image and convert it to RGB
-        self.raw_image = uploaded_file
-        self.image = uploaded_file.convert("RGB")
-        return self.image
-
-    def preprocess_image(self):
-        # Preprocess the image
-        self.inputs = self.processor(images=self.image, return_tensors="pt")
-        return self.inputs
-
-    def run_inference(self):
-        # Perform inference
         self.model.eval()
-        with torch.no_grad():
-            self.outputs = self.model(**self.inputs)
-        return self.outputs
+        self.threshold = threshold
+        self._infer_lock = threading.Lock()
 
-    def process_outputs(self, threshold: float | None = None):
-        # Process model outputs with optional runtime threshold override
-        active_threshold = self.threshold if threshold is None else threshold
-        target_sizes = torch.tensor([self.image.size[::-1]])  # Original image size (H, W)
-        self.results = self.processor.post_process_object_detection(
-            self.outputs,
-            target_sizes=target_sizes,
-            threshold=active_threshold,
-        )
-        return self.results
-
-    def extract_structured_detections(self, results, threshold: float | None = None) -> list[dict]:
+    def _extract_structured_detections(self, results, threshold: float) -> list[dict]:
         """Convert raw DETR results into clean, JSON-serializable detection records."""
-        active_threshold = self.threshold if threshold is None else threshold
         id2label = self.model.config.id2label
         records: list[dict] = []
 
         for result in results:
-            keep = result["scores"] > active_threshold
+            keep = result["scores"] > threshold
             boxes = result["boxes"][keep].tolist()
             scores = result["scores"][keep].tolist()
             labels = result["labels"][keep].tolist()
@@ -84,24 +64,31 @@ class DetrObjectDetection:
         records.sort(key=lambda r: r["confidence"], reverse=True)
         return records
 
-    def visualise_prediction(self, results, threshold: float | None = None) -> Image.Image:
+    def _visualise_prediction(
+        self,
+        image: Image.Image,
+        results,
+        threshold: float,
+    ) -> Image.Image:
         """
-        Generate and return the image with crisp bounding boxes and labels
-        overlaid on top of the original image.
+        Render bounding boxes and labels using Matplotlib's thread-safe
+        object-oriented Figure/FigureCanvasAgg API (avoids global pyplot state).
         """
-        active_threshold = self.threshold if threshold is None else threshold
-        img_w, img_h = self.image.size
+        img_w, img_h = image.size
         dpi = 120
         fig_w = max(8.0, min(14.0, img_w / dpi))
         fig_h = fig_w * (img_h / max(img_w, 1))
 
-        fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi)
-        ax.imshow(self.image)
+        fig = Figure(figsize=(fig_w, fig_h), dpi=dpi)
+        canvas = FigureCanvasAgg(fig)
+        ax = fig.add_subplot(111)
+        ax.imshow(image)
+
         color_map: dict[int, str] = {}
         id2label = self.model.config.id2label
 
         for result in results:
-            keep = result["scores"] > active_threshold
+            keep = result["scores"] > threshold
             boxes = result["boxes"][keep].tolist()
             scores = result["scores"][keep].tolist()
             labels = result["labels"][keep].tolist()
@@ -142,22 +129,44 @@ class DetrObjectDetection:
                 )
 
         ax.axis("off")
-        plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
+        fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
 
         buf = io.BytesIO()
-        plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0)
+        canvas.print_png(buf)
         buf.seek(0)
         labeled_image = Image.open(buf).copy()
         buf.close()
-        plt.close(fig)
         return labeled_image
 
-    def detect_objects(self, uploaded_file: Image.Image, threshold: float | None = None):
-        self.load_image(uploaded_file)
-        self.preprocess_image()
-        self.run_inference()
-        self.process_outputs(threshold=threshold)
-        labeled_image = self.visualise_prediction(self.results, threshold=threshold)
-        records = self.extract_structured_detections(self.results, threshold=threshold)
+    def detect_objects(
+        self,
+        uploaded_file: Image.Image,
+        threshold: float | None = None,
+    ) -> tuple[Image.Image, list[dict]]:
+        """Run thread-safe, stateless object detection on an image."""
+        active_threshold = self.threshold if threshold is None else float(threshold)
 
+        # Ensure RGB copy and cap resolution to protect CPU/RAM on Streamlit Cloud
+        if isinstance(uploaded_file, Image.Image):
+            image = uploaded_file.convert("RGB")
+            if max(image.width, image.height) > 1600:
+                image = image.copy()
+                image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+        else:
+            image = safe_load_image(uploaded_file, max_dim=1600)
+
+        inputs = self.processor(images=image, return_tensors="pt")
+        with self._infer_lock:
+            with torch.no_grad():
+                outputs = self.model(**inputs)
+
+        target_sizes = torch.tensor([image.size[::-1]])  # (H, W)
+        results = self.processor.post_process_object_detection(
+            outputs,
+            target_sizes=target_sizes,
+            threshold=active_threshold,
+        )
+
+        labeled_image = self._visualise_prediction(image, results, active_threshold)
+        records = self._extract_structured_detections(results, active_threshold)
         return labeled_image, records
