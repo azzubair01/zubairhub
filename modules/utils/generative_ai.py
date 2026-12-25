@@ -1,160 +1,214 @@
+import hashlib
+import io
 import json
 import os
-import hashlib
-import base64
-import google.genai
-from google.genai.types import Content, Part  # Importing correct types
-from dotenv import load_dotenv
-import streamlit as st
-from PIL import Image
-import io
+from typing import Any
 
-# Load environment variables
+import google.genai
+from google.genai import types
+from dotenv import load_dotenv
+from PIL import Image
+import streamlit as st
+
+# Load environment variables from local .env when present
 load_dotenv()
 
-# Define cache directory
 CACHE_DIR = "modules/cache"
-
-# Ensure the cache directory exists
 os.makedirs(CACHE_DIR, exist_ok=True)
 
-# Initialize the Gemini API client safely
-GENAI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-client = None
-if GENAI_API_KEY:
-    try:
-        client = google.genai.Client(api_key=GENAI_API_KEY)
-    except Exception:
-        client = None
+DEFAULT_MODEL = "gemini-2.5-flash"
 
-DEFAULT_MODEL = "gemini-2.0-flash"
-
-# Model Quotas (Free Tier Defaults)
-MODEL_QUOTAS = {
-    "gemini-2.0-flash": {"RPM": 15, "RPD": 1500},
-    "gemini-1.5-flash": {"RPM": 15, "RPD": 1500},
+AVAILABLE_MODELS: dict[str, str] = {
+    "Gemini 2.5 Flash": "gemini-2.5-flash",
+    "Gemini 2.5 Flash Lite": "gemini-2.5-flash-lite",
+    "Gemini 2.0 Flash": "gemini-2.0-flash",
 }
 
+# Model Quotas (Free Tier estimates)
+MODEL_QUOTAS: dict[str, dict[str, int]] = {
+    "gemini-2.5-flash": {"RPM": 10, "RPD": 250},
+    "gemini-2.5-flash-lite": {"RPM": 15, "RPD": 1000},
+    "gemini-2.0-flash": {"RPM": 15, "RPD": 1500},
+}
 
-def initialise_quotas():
+_client: google.genai.Client | None = None
+_client_key: str = ""
+
+
+def get_api_key() -> str:
+    """Resolve GEMINI_API_KEY from environment variables or Streamlit Cloud secrets."""
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        secret_key = st.secrets.get("GEMINI_API_KEY", "")
+        if secret_key:
+            return str(secret_key).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def is_api_key_configured() -> bool:
+    """Return True if a Gemini API key is available."""
+    return bool(get_api_key())
+
+
+def _get_client() -> google.genai.Client | None:
+    """Lazily initialize and cache the Gemini API client."""
+    global _client, _client_key
+    key = get_api_key()
+    if not key:
+        return None
+    if _client is None or _client_key != key:
+        try:
+            _client = google.genai.Client(api_key=key)
+            _client_key = key
+        except Exception:
+            _client = None
+            _client_key = ""
+    return _client
+
+
+def initialise_quotas() -> None:
     """Initialize quota tracking in session state if not present."""
-    if 'quota_usage' not in st.session_state:
+    if "quota_usage" not in st.session_state:
         st.session_state.quota_usage = {
-            model: {"RPM_left": info["RPM"], "RPD_left": info["RPD"], "last_reset": st.session_state.get('start_time', 0)}
+            model: {
+                "RPM_left": info["RPM"],
+                "RPD_left": info["RPD"],
+                "RPD_total": info["RPD"],
+                "last_reset": st.session_state.get("start_time", 0),
+            }
             for model, info in MODEL_QUOTAS.items()
         }
+    else:
+        for model, info in MODEL_QUOTAS.items():
+            if model not in st.session_state.quota_usage:
+                st.session_state.quota_usage[model] = {
+                    "RPM_left": info["RPM"],
+                    "RPD_left": info["RPD"],
+                    "RPD_total": info["RPD"],
+                    "last_reset": st.session_state.get("start_time", 0),
+                }
 
 
-def update_quota(model_name: str):
-    """Decrement quota for the selected model."""
+def update_quota(model_name: str) -> None:
+    """Decrement local session quota estimate for the selected model."""
     initialise_quotas()
     if model_name in st.session_state.quota_usage:
-        # We can't easily track RPM perfectly without background threads, 
-        # but we can decrement RPD and provide a warning.
-        st.session_state.quota_usage[model_name]["RPD_left"] -= 1
-        # Also decrement RPM_left for the current session interaction
+        if st.session_state.quota_usage[model_name]["RPD_left"] > 0:
+            st.session_state.quota_usage[model_name]["RPD_left"] -= 1
         if st.session_state.quota_usage[model_name]["RPM_left"] > 0:
-             st.session_state.quota_usage[model_name]["RPM_left"] -= 1
+            st.session_state.quota_usage[model_name]["RPM_left"] -= 1
 
 
-def get_cache_filename(prompt_text: str, images_data: list[bytes] = None, model_name: str = DEFAULT_MODEL):
-    """Generate a unique filename for caching based on prompt, multiple images, and model name."""
-    hash_input = f"{prompt_text}_{model_name}".encode()
+def get_cache_filename(
+    prompt_text: str,
+    images_data: list[bytes] | None = None,
+    model_name: str = DEFAULT_MODEL,
+) -> str:
+    """Generate a unique filename for caching based on prompt, images, and model."""
+    hasher = hashlib.sha256()
+    hasher.update(f"{prompt_text}_{model_name}".encode("utf-8"))
     if images_data:
         for img_data in images_data:
-            hash_input += img_data  # Include all images bytes in hash
-
-    prompt_hash = hashlib.md5(hash_input).hexdigest()
-    return os.path.join(CACHE_DIR, f"{prompt_hash}.json")
+            hasher.update(img_data)
+    return os.path.join(CACHE_DIR, f"{hasher.hexdigest()[:32]}.json")
 
 
-def load_cache(prompt_text: str, images_data: list[bytes] = None, model_name: str = DEFAULT_MODEL):
+def load_cache(
+    prompt_text: str,
+    images_data: list[bytes] | None = None,
+    model_name: str = DEFAULT_MODEL,
+) -> dict[str, Any] | None:
     """Load cached response if available."""
     cache_file = get_cache_filename(prompt_text, images_data, model_name)
     if os.path.exists(cache_file):
-        with open(cache_file, "r", encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(cache_file, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return None
     return None
 
 
-def save_cache(prompt_text: str, response_text: str, images_data: list[bytes] = None, model_name: str = DEFAULT_MODEL):
-    """Save response in cache."""
+def save_cache(
+    prompt_text: str,
+    response_text: str,
+    images_data: list[bytes] | None = None,
+    model_name: str = DEFAULT_MODEL,
+) -> None:
+    """Save response in disk cache."""
     cache_file = get_cache_filename(prompt_text, images_data, model_name)
-    with open(cache_file, "w", encoding="utf-8") as f:
-        json.dump({"response": response_text}, f, indent=4, ensure_ascii=False)
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(cache_file, "w", encoding="utf-8") as f:
+            json.dump({"response": response_text}, f, indent=2, ensure_ascii=False)
+    except OSError:
+        pass
 
 
 def encode_image(image: Image.Image) -> bytes:
-    """Convert an image to base64-encoded bytes."""
+    """Convert a PIL image to PNG bytes."""
     with io.BytesIO() as buffer:
         image.save(buffer, format="PNG")
         return buffer.getvalue()
 
 
-def generate_response(prompt_text: str, images: list[Image.Image] | Image.Image = None, model_name: str = None):
-    """Generate AI response using Gemini with optional multiple image input and model selection."""
+def generate_response(
+    prompt_text: str,
+    images: list[Image.Image] | Image.Image | None = None,
+    model_name: str | None = None,
+    use_cache: bool = True,
+) -> str:
+    """Generate AI response using Gemini with optional image inputs and model selection."""
     initialise_quotas()
-    
-    # Use default model if not provided
+
     if not model_name:
         model_name = DEFAULT_MODEL
 
     if images is None:
-        images_list = []
+        images_list: list[Image.Image] = []
     elif isinstance(images, list):
         images_list = images
     else:
         images_list = [images]
 
-    # Encode images if available
     images_data = [encode_image(img) for img in images_list] if images_list else None
 
-    # Modify prompt if images are included
-    full_prompt = prompt_text
+    cache_key_prompt = prompt_text
     if images_list:
-        full_prompt += f"\n\n(Note: This prompt includes {len(images_list)} image(s) for reference.)"
+        cache_key_prompt += f"\n\n(Note: {len(images_list)} image(s) attached.)"
 
-    # Check cache before calling API
-    cached_response = load_cache(full_prompt, images_data, model_name)
-    if cached_response:
-        return cached_response["response"]
+    if use_cache:
+        cached_response = load_cache(cache_key_prompt, images_data, model_name)
+        if cached_response and "response" in cached_response:
+            return cached_response["response"]
+
+    client = _get_client()
+    if client is None:
+        return (
+            "Error: `GEMINI_API_KEY` is not configured. "
+            "Add it to your `.env` file locally or to Streamlit Cloud **App Settings → Secrets**."
+        )
 
     try:
-        # Prepare input content
-        parts = [{"text": prompt_text}]
-
-        # If images are provided, append them
+        parts: list[Any] = [types.Part.from_text(text=prompt_text)]
         if images_data:
             for img_data in images_data:
-                parts.append({
-                    "inline_data": {
-                        "mime_type": "image/png",
-                        "data": base64.b64encode(img_data).decode(),
-                    }
-                })
+                parts.append(types.Part.from_bytes(data=img_data, mime_type="image/png"))
 
-        # Check client availability
-        global client
-        if client is None:
-            key = os.getenv("GEMINI_API_KEY", "")
-            if key:
-                client = google.genai.Client(api_key=key)
-            else:
-                return "Error: GEMINI_API_KEY is not configured. Please add GEMINI_API_KEY to your .env file."
-
-        # Call Gemini API
         response = client.models.generate_content(
-                model=model_name, contents=[{"role": "user", "parts": parts}]
-            )
+            model=model_name,
+            contents=[types.Content(role="user", parts=parts)],
+        )
 
-        # Extract response text
-        response_text = response.text
-
-        # Update local quota tracking on success
+        response_text = response.text or ""
         update_quota(model_name)
 
-        # Cache the response
-        save_cache(full_prompt, response_text, images_data, model_name)
+        if use_cache and response_text:
+            save_cache(cache_key_prompt, response_text, images_data, model_name)
 
         return response_text
 
