@@ -62,14 +62,17 @@ Launch the app:
 
 ---
 
-## ☁️ Deploying Privately on Streamlit Community Cloud (Google OIDC Login)
+## ☁️ Deploying Privately on Streamlit Community Cloud (Auth0 OIDC Login)
 
-ZubairHub runs in **fail-closed private mode** using Streamlit's native OpenID Connect (`st.login()`) with a strict verified-email allowlist and sign-in audit logging.
+ZubairHub runs in **fail-closed private mode** using Streamlit's native OpenID Connect (`st.login()`) with **Auth0 Free Tier** (no GCP or credit card required), a strict verified-email allowlist, and sign-in audit logging.
 
 1. Connect `azzubair01/zubairhub` (`main` branch, entry point `app.py`) on [share.streamlit.io](https://share.streamlit.io).
-2. In **Google Cloud Console → APIs & Services → Credentials**, create an **OAuth 2.0 Client ID (Web application)** and add this Authorized Redirect URI:
-   `https://<your-app>.streamlit.app/oauth2callback`
-3. Under Streamlit Cloud **Advanced settings**, select **Python 3.14** and paste your secrets (see `.streamlit/secrets.toml.example`):
+2. Sign up for a free account at [auth0.com](https://auth0.com/) → **Applications → Create Application → Regular Web Application**.
+3. In your Auth0 Application **Settings**, add:
+   - **Allowed Callback URLs**: `https://<your-app>.streamlit.app/oauth2callback`
+   - **Allowed Logout URLs**: `https://<your-app>.streamlit.app/`
+   - **Allowed Web Origins**: `https://<your-app>.streamlit.app`
+4. Under Streamlit Cloud **Advanced settings**, select **Python 3.14** and paste your secrets (see `.streamlit/secrets.toml.example`):
    ```toml
    GEMINI_API_KEY = "your_key_here"
    ALLOWED_EMAILS = ["azzubairazeman@gmail.com"]
@@ -77,17 +80,17 @@ ZubairHub runs in **fail-closed private mode** using Streamlit's native OpenID C
    [auth]
    redirect_uri = "https://<your-app>.streamlit.app/oauth2callback"
    cookie_secret = "replace-with-random-32-plus-byte-secret"
-   client_id = "your-google-client-id.apps.googleusercontent.com"
-   client_secret = "your-google-client-secret"
-   server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+   client_id = "your-auth0-client-id"
+   client_secret = "your-auth0-client-secret"
+   server_metadata_url = "https://<your-tenant>.auth0.com/.well-known/openid-configuration"
 
    # Optional real-time login alerts (Discord/Slack webhook or Telegram bot):
    # AUDIT_WEBHOOK_URL = "https://discord.com/api/webhooks/..."
    # TELEGRAM_BOT_TOKEN = "123456:ABC..."
    # TELEGRAM_CHAT_ID = "123456789"
    ```
-4. Every allowed or denied login attempt is recorded in **Manage app → Logs**, viewable in the sidebar **Access Log** popover (Malaysia time, MYT), and optionally pushed in real time to Discord, Slack, or Telegram.
-5. `packages.txt` automatically installs Tesseract OCR language packs, and `requirements.txt` uses lightweight CPU-only PyTorch wheels on Linux + `opencv-python-headless` for fast, reliable cloud builds.
+5. Every allowed or denied login attempt is visible in **Auth0 Dashboard → Monitoring → Logs**, in Streamlit Cloud **Manage app → Logs**, in the sidebar **Access Log** popover (Malaysia time, MYT), and optionally pushed in real time to Discord, Slack, or Telegram.
+6. `packages.txt` automatically installs Tesseract OCR language packs, and `requirements.txt` uses lightweight CPU-only PyTorch wheels on Linux + `opencv-python-headless` for fast, reliable cloud builds.
 
 ---
 

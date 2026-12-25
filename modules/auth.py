@@ -64,7 +64,13 @@ def is_oidc_configured() -> bool:
         auth_cfg = st.secrets.get("auth")
         if not auth_cfg:
             return False
-        required_keys = ("redirect_uri", "cookie_secret", "client_id", "client_secret")
+        required_keys = (
+            "redirect_uri",
+            "cookie_secret",
+            "client_id",
+            "client_secret",
+            "server_metadata_url",
+        )
         return all(bool(str(auth_cfg.get(k, "")).strip()) for k in required_keys)
     except Exception:
         return False
@@ -208,7 +214,7 @@ def _render_setup_required_screen() -> None:
     _render_centered_auth_shell(
         title="ZubairHub · Authentication Setup Required",
         subtitle=(
-            "This app is locked in fail-closed private mode. Configure Google OIDC credentials "
+            "This app is locked in fail-closed private mode. Configure Auth0 (or any OIDC provider) "
             "and ALLOWED_EMAILS in Streamlit Cloud Secrets to sign in."
         ),
         badge_text="Fail-Closed Protection Active",
@@ -218,15 +224,18 @@ def _render_setup_required_screen() -> None:
     _, center, _ = st.columns([0.6, 2.2, 0.6])
     with center:
         with st.card(
-            label="Quick Setup (Streamlit Cloud → App Settings → Secrets)",
+            label="Quick Setup (Auth0 Free Tier + Streamlit Cloud Secrets)",
             icon=":material/settings:",
             border=True,
         ):
             st.markdown(
                 """
-                1. Create a Google OAuth 2.0 **Web application** client in [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
-                   with redirect URI `https://<your-app>.streamlit.app/oauth2callback`.
-                2. Paste the configuration below into **App Settings → Secrets** (see `.streamlit/secrets.toml.example`):
+                1. Create a free **Regular Web Application** at [auth0.com](https://auth0.com/) (no GCP or credit card needed).
+                2. In Auth0 Application **Settings**, add:
+                   - **Allowed Callback URLs:** `https://<your-app>.streamlit.app/oauth2callback`
+                   - **Allowed Logout URLs:** `https://<your-app>.streamlit.app/`
+                   - **Allowed Web Origins:** `https://<your-app>.streamlit.app`
+                3. Paste the configuration below into Streamlit Cloud **App Settings → Secrets**:
                 """
             )
             st.code(
@@ -235,9 +244,9 @@ def _render_setup_required_screen() -> None:
 [auth]
 redirect_uri = "https://<your-app>.streamlit.app/oauth2callback"
 cookie_secret = "<32+ random characters>"
-client_id = "<google-client-id>"
-client_secret = "<google-client-secret>"
-server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+client_id = "<auth0-client-id>"
+client_secret = "<auth0-client-secret>"
+server_metadata_url = "https://<your-tenant>.auth0.com/.well-known/openid-configuration"
 
 # Optional instant login alerts (Discord/Slack webhook):
 # AUDIT_WEBHOOK_URL = "https://discord.com/api/webhooks/..."
@@ -250,8 +259,8 @@ server_metadata_url = "https://accounts.google.com/.well-known/openid-configurat
 def _render_sign_in_screen() -> None:
     _render_centered_auth_shell(
         title="ZubairHub · Private Workspace",
-        subtitle="Sign in with your authorized Google account to access Azzubair's data and AI tools.",
-        badge_text="Google OIDC Protected",
+        subtitle="Sign in with your authorized account to access Azzubair's data and AI tools.",
+        badge_text="OIDC Protected · Auth0",
         badge_color="primary",
     )
 
@@ -260,7 +269,7 @@ def _render_sign_in_screen() -> None:
         with st.card(label="Owner Sign-In", icon=":material/lock:", border=True):
             st.write("Access is restricted to verified, allowlisted email addresses. All sign-in attempts are audited.")
             st.button(
-                "Sign in with Google",
+                "Sign in",
                 on_click=st.login,
                 type="primary",
                 icon=":material/login:",
@@ -292,7 +301,7 @@ def _render_access_denied_screen(email: str, reason: str) -> None:
 
 def require_auth() -> dict[str, Any]:
     """
-    Enforce Google OIDC login and strict email allowlist before loading the app.
+    Enforce OIDC login (Auth0 or any OIDC provider) and strict email allowlist before loading the app.
     Calls st.stop() if unauthenticated, unconfigured (fail-closed), or unauthorized.
     Returns an authenticated user dict when access is granted.
     """
@@ -332,7 +341,7 @@ def require_auth() -> dict[str, Any]:
 
     if email_verified is not True:
         _record_access_event("DENIED", email, name, reason="Email address is not verified")
-        _render_access_denied_screen(email, "Your email address must be verified by Google")
+        _render_access_denied_screen(email, "Your email address must be verified before signing in")
         st.stop()
 
     if email not in allowed_emails:
