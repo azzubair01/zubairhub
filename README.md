@@ -1,168 +1,103 @@
-# 😎 ZubairHub
+# 🧭 ZubairHub
 
-> **Azzubair's personal web app** — one place to try out data and AI tools in your browser.
-
-Pick a tool from the menu on the left, use it, and see results instantly. No coding needed once it's running.
-
----
-
-## 📖 Table of Contents
-
-- [What is ZubairHub?](#-what-is-zubairhub)
-- [Features](#-features)
-- [Quick Start](#-quick-start)
-- [How to Use](#-how-to-use)
-- [Optional: Sample Bank PDF](#-optional-sample-bank-pdf)
-- [Tech Stack](#-tech-stack)
-- [Contributing](#-contributing)
-- [Contact](#-contact)
-
----
-
-## 🎯 What is ZubairHub?
-
-ZubairHub is a **demo and portfolio app** by [Azzubair Azeman](https://www.linkedin.com/in/azzubair-azeman-b96222142/). It bundles several small projects into one easy interface — like a **digital toolbox** 🧰 for learning, demos, and personal use.
-
-**In one sentence:** open the app, choose a tool, upload a file or ask a question, and get tables, charts, or AI answers back.
-
-> ⚠️ Built for exploration and demos — not as a production product.
+> **Azzubair's personal data, computer vision, and AI web toolkit** — one modern Streamlit workspace to explore live analytics, open data, and multimodal AI tools right in your browser.
 
 ---
 
 ## ✨ Features
 
-### 📌 Introduction
-A welcome page with background on the author, skills, and work experience.
-
-### 👨‍👩‍👧‍👦 Family Graph
-Draws your family as a connected diagram so relationships are easy to see at a glance.
-
-### 📷 Object Detection
-Upload a photo — the app finds and labels things in the image (e.g. people, cars, everyday objects).
-
-### 📄 Document Parsing
-Upload a document and pull out useful structured information automatically.
-
-### 🔍 Text Extraction
-Upload a photo or scan — the app reads the words off the image, like copying text from a screenshot.
-
-### 🔮 Generative AI
-Chat with **Google Gemini**. Ask questions with text, or include an image in your prompt.
-
-### 🏦 Bank Statement Parser
-Upload a bank statement (PDF or image), or try a built-in masked sample. AI reads the transactions and shows them as a **table and charts** 📊.
-
-### 🌥️ Weather Forecast
-Pick a location in Malaysia and view forecast data from [data.gov.my](https://data.gov.my).
-
-### ⛽ Fuel Price
-Browse historical Malaysian fuel prices over a date range you choose.
-
-### 💼 Personal
-Upload a SAP Excel export, clean and reshape dates/times, then download the result.
+| Section | Tool | Highlights |
+|---|---|---|
+| **Overview** | **Introduction** | Quick-launch toolbox cards, background overview, animated skill bars, and career timeline. |
+| **AI & Vision** | **Generative AI Studio** | Multimodal Google Gemini chat with conversation history + structured RACE prompt builder. |
+| **AI & Vision** | **Bank Statement Parser** | Upload PDF/image statements or try the built-in masked sample for AI JSON extraction, KPI metrics, cashflow charts, and CSV export. |
+| **AI & Vision** | **Object Detection** | `facebook/detr-resnet-50` with adjustable confidence slider, side-by-side view, detection table, and PNG/JSON export. |
+| **AI & Vision** | **Text Extraction (OCR)** | Tesseract OCR (`eng`, `msa`, `ara`) with OpenCV Otsu thresholding, configurable PSM modes, and `.txt` export. |
+| **AI & Vision** | **Document Parsing** | Interactive PDF preview (`streamlit-pdf-viewer`) with per-page text and multi-table extraction via PyMuPDF. |
+| **Malaysia Open Data** | **Fuel Price Trends** | Live weekly RON95, RON97, and Diesel prices from `data.gov.my` with quick-range pills and historical policy/oil shock overlays. |
+| **Malaysia Open Data** | **Weather Forecast** | Live 7-day forecasts for 160+ Malaysian districts with weather banners, KPI cards, and temperature range charts. |
+| **Tools & Graph** | **Family Graph Explorer** | Interactive NetworkX + Plotly family graph with layout switcher, member highlighting, and live data editor. |
+| **Tools & Graph** | **SAP Data Transformer** | Cleans and reshapes SAP notification Excel exports, plots volume by site, and bundles per-hospital `.xlsx` + `.zip` downloads. |
 
 ---
 
-## 🚀 Quick Start
+## 🚀 Quick Start (Local)
 
-### 📋 Prerequisites
+### Prerequisites
 
-| Requirement | Why you need it |
-|-------------|-----------------|
-| 🐍 **Python 3.13+** | Runs the app |
-| 🔑 **Gemini API key** | AI chat & bank statement parsing — [Google AI Studio](https://aistudio.google.com/) |
-| 📝 **Tesseract OCR** | Text Extraction only — [install guide](https://github.com/tesseract-ocr/tesseract) |
+| Requirement | Purpose |
+|---|---|
+| **Python 3.14+** | Runtime (`runtime.txt` & `pyproject.toml`) |
+| **Gemini API Key** | Generative AI Studio & Bank Statement Parser ([Google AI Studio](https://aistudio.google.com/)) |
+| **Tesseract OCR** | Text Extraction only ([install guide](https://github.com/tesseract-ocr/tesseract)) |
 
-### ⚙️ Install & Run
+### Install & Run
 
-**1️⃣ Get the code**
 ```sh
-git clone <your-repo-url>
+git clone https://github.com/azzubair01/zubairhub.git
 cd zubairhub
-```
 
-**2️⃣ Install dependencies**
-```sh
-pip install -r requirements.txt
-```
+# Fast setup with uv (recommended)
+uv venv --python 3.14 .venv
+uv pip install -r requirements.txt --python .venv/bin/python
 
-**3️⃣ Add your API key**
+# Or with pip
+python3.14 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
 
 Create a `.env` file in the project root:
+
 ```env
 GEMINI_API_KEY=your_key_here
 ```
 
-**4️⃣ Launch the app**
+Launch the app:
+
 ```sh
-streamlit run app.py
+.venv/bin/streamlit run app.py
+# or: just run
 ```
-
-**5️⃣ Open in browser** 🌐
-
-The app should open automatically. Use the **Navigation** menu on the left to switch tools.
 
 ---
 
-## 🖱️ How to Use
+## ☁️ Deploying on Streamlit Community Cloud
 
-1. ▶️ **Run** the app (`streamlit run app.py`)
-2. 📂 **Pick** a tool from the sidebar
-3. 📤 **Follow** the prompts — upload a file, pick options, or type a question
-4. ✅ **View** results in the main area (tables, charts, images, or AI replies)
-
-> 💡 **Bank Statement Parser tip:** choose a Gemini model and check estimated daily API quota in the sidebar.
+1. Connect `azzubair01/zubairhub` (`main` branch, entry point `app.py`) on [share.streamlit.io](https://share.streamlit.io).
+2. Under **Advanced settings**, select **Python 3.14** and add your secret:
+   ```toml
+   GEMINI_API_KEY = "your_key_here"
+   ```
+3. `packages.txt` automatically installs Tesseract OCR language packs, and `requirements.txt` uses lightweight CPU-only PyTorch wheels on Linux + `opencv-python-headless` for fast, reliable cloud builds.
 
 ---
 
-## 🏦 Optional: Sample Bank PDF
-
-Regenerate the demo bank statement used by the Bank Statement Parser:
+## 🏦 Optional: Regenerate Sample Bank Statement PDF
 
 ```sh
-pip install reportlab
-python generate_masked_pdf.py
+.venv/bin/python generate_masked_pdf.py
 ```
 
-Output: `modules/bank_data/bank_statement_example.pdf` — a fake, privacy-safe statement for testing.
+Outputs a synthetic, privacy-safe statement to `modules/bank_data/bank_statement_example.pdf`.
 
 ---
 
 ## 🛠️ Tech Stack
 
-Built with [Streamlit](https://streamlit.io/) for the UI.
+Built with **Python 3.14** and **Streamlit 1.69** (native `st.navigation`, `st.card`, and Light/Dark theming in `.streamlit/config.toml`).
 
 | Category | Libraries |
-|----------|-----------|
-| 🤖 AI | `google-genai` |
-| 👁️ Computer vision | `opencv-python`, `torch`, `transformers` |
-| 📝 OCR | `pytesseract` |
-| 📄 PDF | `pymupdf`, `streamlit-pdf-viewer` |
-| 📊 Charts & graphs | `plotly`, `networkx`, `seaborn` |
-| 📁 Spreadsheets | `pandas`, `openpyxl`, `xlsxwriter` |
-
-See `requirements.txt` for the full list.
-
----
-
-## 🤝 Contributing
-
-Suggestions and pull requests are welcome! 🎉
-
-Open an issue if something breaks or you have an idea for a new tool.
+|---|---|
+| **AI** | `google-genai` (Gemini 2.5 Flash / 2.5 Flash Lite / 2.0 Flash) |
+| **Computer Vision & OCR** | `torch`, `torchvision`, `transformers`, `timm`, `opencv-python-headless`, `pytesseract` |
+| **Documents & Spreadsheets** | `pymupdf`, `streamlit-pdf-viewer`, `reportlab`, `pandas`, `openpyxl`, `xlsxwriter` |
+| **Visualization & Graphs** | `plotly`, `networkx`, `matplotlib` |
 
 ---
 
 ## 📬 Contact
 
-**👤 Azzubair Azeman**
-
-| | |
-|---|---|
-| 📧 Email | [azzubairazeman@gmail.com](mailto:azzubairazeman@gmail.com) |
-| 💼 LinkedIn | [linkedin.com/in/azzubair-azeman-b96222142](https://www.linkedin.com/in/azzubair-azeman-b96222142/) |
-| 🐙 GitHub | [github.com/azzubair01](https://github.com/azzubair01) |
-
----
-
-<p align="center">Made with ❤️ by Azzubair Azeman</p>
+**Azzubair Azeman**
+- Email: [azzubairazeman@gmail.com](mailto:azzubairazeman@gmail.com)
+- LinkedIn: [linkedin.com/in/azzubair-azeman-b96222142](https://www.linkedin.com/in/azzubair-azeman-b96222142/)
+- GitHub: [github.com/azzubair01](https://github.com/azzubair01)

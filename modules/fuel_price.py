@@ -1,209 +1,315 @@
-import os
+import html
 import json
 import logging
-import requests
-import datetime
+import os
+
 import pandas as pd
-import streamlit as st
 import plotly.express as px
+import requests
+import streamlit as st
+
+from modules.styles import (
+    apply_plotly_theme,
+    render_empty_state,
+    render_footer,
+    render_page_header,
+)
+
+FUEL_COLORS = {
+    "RON95": "#0F766E",
+    "RON97": "#2563EB",
+    "Diesel": "#D97706",
+}
 
 
-def fuel_price():
+@st.cache_data(ttl=3600)
+def fetch_fuel_data() -> list[dict]:
+    """Fetch weekly Malaysian retail fuel price levels from DOSM Open API."""
+    base_url = "https://api.data.gov.my"
+    endpoint = "data-catalogue?meta=True&filter=level@series_type&id=fuelprice"
+    full_url = f"{base_url}/{endpoint}"
 
-    # Streamlit App Title
-    st.title("⛽ Fuel Price (Malaysia)")
-
-    # API Call Function
-    @st.cache_data
-    def fetch_fuel_data():
-        BASE_URL = 'https://api.data.gov.my'
-        ENDPOINT = 'data-catalogue?meta=True&filter=level@series_type&id=fuelprice'
-        FULL_URL = f"{BASE_URL}/{ENDPOINT}"
-
-        try:
-            response = requests.get(FULL_URL)
-            response.raise_for_status()
-            return response.json().get('data', [])
-        except requests.exceptions.RequestException as e:
-            st.error(f"API Error: {e}")
-            return []
-
-    @st.cache_data
-    def load_fuel_events():
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        events_file = os.path.join(base_dir, 'fuel_price_data', 'events.json')
-        if os.path.exists(events_file):
-            try:
-                with open(events_file, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            except Exception as e:
-                logging.error(f"Failed to load fuel events: {e}")
+    try:
+        response = requests.get(full_url, timeout=15)
+        response.raise_for_status()
+        return response.json().get("data", [])
+    except requests.exceptions.RequestException as e:
+        logging.error(f"Fuel API Error: {e}")
         return []
 
-    # Fetch Data
+
+@st.cache_data
+def load_fuel_events() -> list[dict]:
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    events_file = os.path.join(base_dir, "fuel_price_data", "events.json")
+    if os.path.exists(events_file):
+        try:
+            with open(events_file, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            logging.error(f"Failed to load fuel events: {e}")
+    return []
+
+
+def fuel_price() -> None:
+    render_page_header(
+        title="Malaysia Fuel Price Trends",
+        subtitle=(
+            "Historical weekly retail prices for RON95, RON97, and Diesel from Malaysia's DOSM Open API, "
+            "overlaid with key domestic policy milestones and global oil market shocks."
+        ),
+        tags=["DOSM Open API", "Historical Events", "Weekly Series"],
+    )
+
     with st.spinner("Fetching fuel price data..."):
         fuel_data = fetch_fuel_data()
 
-    if fuel_data:
-        # Convert data to DataFrame
-        df = pd.DataFrame(fuel_data)
-        df['date'] = pd.to_datetime(df['date'])
+    if not fuel_data:
+        st.error("Unable to fetch fuel price data from `api.data.gov.my` right now. Please try again later.")
+        render_footer(
+            left_text="Data last updated: N/A",
+            source_label="DOSM Open API",
+            source_url="https://api.data.gov.my/data-catalogue?meta=True&filter=level@series_type&id=fuelprice",
+        )
+        return
 
-        # Default date range spans full history so all key events are visible
-        max_date = df['date'].max()
-        min_date = df['date'].min()
-        default_start_date = min_date
+    df = pd.DataFrame(fuel_data)
+    df["date"] = pd.to_datetime(df["date"])
+    df = df.sort_values("date").reset_index(drop=True)
 
-        col1, col2 = st.columns(2)
-        with col1:
+    # Latest Prices KPI Strip with week-over-week delta
+    latest = df.iloc[-1]
+    prev = df.iloc[-2] if len(df) > 1 else latest
+
+    k1, k2, k3, k4 = st.columns(4)
+    for col, key, label in [
+        (k1, "ron95", "RON95 (MYR/L)"),
+        (k2, "ron97", "RON97 (MYR/L)"),
+        (k3, "diesel", "Diesel (MYR/L)"),
+    ]:
+        curr_val = pd.to_numeric(latest.get(key), errors="coerce")
+        prev_val = pd.to_numeric(prev.get(key), errors="coerce")
+        if pd.notna(curr_val):
+            delta_str = None
+            if pd.notna(prev_val):
+                diff = curr_val - prev_val
+                delta_str = f"{diff:+.2f} vs prev week"
+            col.metric(label, f"RM {curr_val:.2f}", delta_str, delta_color="inverse")
+        else:
+            col.metric(label, "N/A")
+
+    k4.metric(
+        "Latest Release",
+        latest["date"].strftime("%d %b %Y"),
+        f"{len(df):,} weekly records",
+        delta_color="off",
+    )
+
+    st.space("small")
+
+    # Filter Controls inside a sleek card
+    max_date = df["date"].max().date()
+    min_date = df["date"].min().date()
+
+    with st.card(label="Filters & Event Overlay", icon=":material/filter_alt:", border=True):
+        f1, f2, f3 = st.columns([1.2, 1.3, 1.5], gap="medium")
+
+        with f1:
+            preset = st.pills(
+                "Quick range",
+                options=["1Y", "3Y", "5Y", "All"],
+                default="All",
+                selection_mode="single",
+            )
+            if preset == "1Y":
+                preset_start = max(min_date, (pd.Timestamp(max_date) - pd.DateOffset(years=1)).date())
+            elif preset == "3Y":
+                preset_start = max(min_date, (pd.Timestamp(max_date) - pd.DateOffset(years=3)).date())
+            elif preset == "5Y":
+                preset_start = max(min_date, (pd.Timestamp(max_date) - pd.DateOffset(years=5)).date())
+            else:
+                preset_start = min_date
+
+        with f2:
             date_range = st.date_input(
-                "Select Date Range",
-                [default_start_date, max_date],
+                "Date range",
+                value=(preset_start, max_date),
                 min_value=min_date,
-                max_value=max_date
+                max_value=max_date,
             )
             if not isinstance(date_range, (list, tuple)) or len(date_range) < 2:
-                st.info("Please select both start and end dates.")
+                st.info("Select both start and end dates to update the chart.")
                 return
-            start_date, end_date = date_range[0], date_range[1]
+            start_d, end_d = date_range[0], date_range[1]
 
-        with col2:
-            fuel_types = ['ron95', 'ron97', 'diesel']
-            selected_fuels = st.multiselect("Select Fuel Type", fuel_types, default=fuel_types)
+        with f3:
+            selected_fuels = st.pills(
+                "Fuel types",
+                options=["ron95", "ron97", "diesel"],
+                default=["ron95", "ron97", "diesel"],
+                selection_mode="multi",
+                format_func=lambda x: {"ron95": "RON95", "ron97": "RON97", "diesel": "Diesel"}[x],
+            )
 
-        # Event Overlay Controls
-        events = load_fuel_events()
-        col_ev1, col_ev2 = st.columns([1, 2])
-        with col_ev1:
-            show_events = st.checkbox("📌 Show Key Historical Events", value=True)
-        with col_ev2:
+        ev_c1, ev_c2 = st.columns([1, 2.5], vertical_alignment="center")
+        with ev_c1:
+            show_events = st.toggle("Show historical events", value=True)
+        with ev_c2:
             if show_events:
-                category_options = ["All Categories", "🇲🇾 Domestic Policy", "🌍 Global Oil Shock"]
-                selected_category = st.radio("Filter Category", category_options, horizontal=True)
+                selected_category = st.segmented_control(
+                    "Event category",
+                    options=["All Categories", "Domestic Policy", "Global Oil Shock"],
+                    default="All Categories",
+                    selection_mode="single",
+                    label_visibility="collapsed",
+                )
+                if not selected_category:
+                    selected_category = "All Categories"
             else:
                 selected_category = "All Categories"
 
-        # Filter events in selected date range and category
-        active_events = []
-        start_d = pd.to_datetime(start_date).date()
-        end_d = pd.to_datetime(end_date).date()
-        if show_events and events:
-            for ev in events:
-                ev_d = pd.to_datetime(ev["date"]).date()
-                if start_d <= ev_d <= end_d:
-                    if selected_category == "All Categories":
-                        active_events.append(ev)
-                    elif selected_category == "🇲🇾 Domestic Policy" and ev.get("category") == "Domestic Policy":
-                        active_events.append(ev)
-                    elif selected_category == "🌍 Global Oil Shock" and ev.get("category") == "Global Oil Shock":
-                        active_events.append(ev)
+    # Filter active events
+    events = load_fuel_events()
+    active_events: list[dict] = []
+    if show_events and events:
+        for ev in events:
+            ev_d = pd.to_datetime(ev["date"]).date()
+            if start_d <= ev_d <= end_d:
+                if selected_category == "All Categories" or ev.get("category") == selected_category:
+                    active_events.append(ev)
 
-        # Apply Filters
-        filtered_df = df[(df['date'].dt.date >= start_d) & (df['date'].dt.date <= end_d)]
-        df_melted = filtered_df.melt(id_vars=['date'], value_vars=selected_fuels, var_name='Fuel Type', value_name='Price')
+    # Filter dataframe
+    filtered_df = df[(df["date"].dt.date >= start_d) & (df["date"].dt.date <= end_d)]
 
-        # Plotly Line Chart
-        if not df_melted.empty:
-            chart_title = 'Weekly Fuel Price Trends with Key Historical Events' if active_events else 'Weekly Fuel Price Trends'
-            fig = px.line(df_melted, x='date', y='Price', color='Fuel Type',
-                          title=chart_title,
-                          labels={'date': 'Date', 'Price': 'Price/Litre (MYR)', 'Fuel Type': 'Fuel Type'},
-                          markers=True)
-
-            # Add vertical reference lines and badges for active events
-            for i, ev in enumerate(active_events):
-                ev_color = ev.get("color", "#7f7f7f")
-                ev_badge = ev.get("badge", ev.get("title", ""))
-                ev_title = ev.get("title", "")
-                ev_date = ev.get("date")
-
-                fig.add_shape(
-                    type="line",
-                    x0=ev_date,
-                    x1=ev_date,
-                    y0=0,
-                    y1=1,
-                    yref="paper",
-                    line=dict(
-                        color=ev_color,
-                        width=1.5,
-                        dash="dash"
-                    )
-                )
-
-                fig.add_annotation(
-                    x=ev_date,
-                    y=1,
-                    yref="paper",
-                    text=f" <b>{ev_badge}</b> ",
-                    hovertext=f"{ev_title} ({ev_date})",
-                    showarrow=False,
-                    yanchor="bottom",
-                    yshift=20 if i % 2 == 1 else 0,
-                    font=dict(size=9, color="#ffffff"),
-                    bgcolor=ev_color,
-                    bordercolor=ev_color,
-                    borderwidth=1,
-                    borderpad=3
-                )
-
-            fig.update_layout(
-                margin=dict(t=75, b=40, l=40, r=40)
-            )
-
-            st.plotly_chart(fig, width='stretch')
-
-            # Event Timeline Expander
-            if show_events:
-                if active_events:
-                    with st.expander(f"📰 Key Historical Events in Selected Period ({len(active_events)})", expanded=True):
-                        for ev in active_events:
-                            badge = ev.get("badge", "")
-                            title = ev.get("title", "")
-                            date_str = ev.get("date", "")
-                            desc = ev.get("description", "")
-                            color = ev.get("color", "#1f77b4")
-                            st.markdown(
-                                f"""
-                                <div style="border-left: 4px solid {color}; padding-left: 10px; margin-bottom: 12px;">
-                                    <strong>{date_str}</strong> | <span style="background-color: {color}; color: white; padding: 2px 6px; border-radius: 4px; font-size: 0.85em;">{badge}</span> <strong>{title}</strong>
-                                    <p style="margin: 4px 0 0 0;">{desc}</p>
-                                </div>
-                                """,
-                                unsafe_allow_html=True
-                            )
-                else:
-                    st.info("ℹ️ No key historical events recorded within the selected date range. Try widening the date filter or selecting 'All Categories'.")
-        else:
-            st.warning("No data available for the selected filters.")
-
-        # Display Data Table
-        st.subheader("📊 Fuel Price Data")
-        st.dataframe(
-            data=filtered_df.drop(['diesel_eastmsia', 'series_type'], axis=1).sort_values(by='date', ascending=False),
-            width='stretch',
-            column_config={
-                'date': st.column_config.DateColumn()
-            },
-            hide_index=True
+    if not selected_fuels or filtered_df.empty:
+        render_empty_state(
+            "No chart data selected",
+            "Select at least one fuel type and a valid date range to view trends.",
         )
     else:
-        st.error("No fuel price data available.")
+        df_melted = filtered_df.melt(
+            id_vars=["date"],
+            value_vars=selected_fuels,
+            var_name="Fuel Type",
+            value_name="Price",
+        )
+        df_melted["Fuel Type"] = df_melted["Fuel Type"].map(
+            {"ron95": "RON95", "ron97": "RON97", "diesel": "Diesel"}
+        )
 
-    # Footer
-    st.divider()
-    last_updated = df['date'].max().strftime('%Y-%m-%d') if (fuel_data and 'df' in locals() and not df.empty) else "N/A"
-    col1, col2 = st.columns(2)
-    with col1:
-        st.markdown(f"""
-        <div style="text-align: left;">
-            🔄 <strong>Data last updated:</strong> {last_updated}
-        </div>
-        """, unsafe_allow_html=True)
+        chart_title = (
+            "Weekly Fuel Price Trends with Key Historical Events"
+            if active_events
+            else "Weekly Fuel Price Trends"
+        )
+        st.subheader(chart_title)
 
-    with col2:
-        st.markdown("""
-        <div style="text-align: right;">
-            📡 <strong>Source:</strong> <a href="https://api.data.gov.my/data-catalogue?meta=True&filter=level@series_type&id=fuelprice" target="_blank">DOSM Open API</a>
-        </div>
-        """, unsafe_allow_html=True)
+        fig = px.line(
+            df_melted,
+            x="date",
+            y="Price",
+            color="Fuel Type",
+            labels={"date": "Date", "Price": "Price / Litre (MYR)", "Fuel Type": "Fuel Type"},
+            color_discrete_map=FUEL_COLORS,
+        )
+        fig.update_traces(line=dict(width=2.4))
+
+        # Native Plotly shapes + 3-tier staggered annotations anchored to paper coordinates
+        yshifts = [2, 22, 42]
+        for i, ev in enumerate(active_events):
+            ev_color = ev.get("color", "#64748B")
+            ev_badge = ev.get("badge", ev.get("title", ""))
+            ev_title = ev.get("title", "")
+            ev_date = ev.get("date")
+
+            fig.add_shape(
+                type="line",
+                x0=ev_date,
+                x1=ev_date,
+                y0=0,
+                y1=1,
+                yref="paper",
+                line=dict(color=ev_color, width=1.4, dash="dash"),
+            )
+            fig.add_annotation(
+                x=ev_date,
+                y=1,
+                yref="paper",
+                text=f" <b>{ev_badge}</b> ",
+                hovertext=f"{ev_title} ({ev_date})",
+                showarrow=False,
+                yanchor="bottom",
+                yshift=yshifts[i % len(yshifts)],
+                font=dict(size=9, color="#FFFFFF"),
+                bgcolor=ev_color,
+                bordercolor=ev_color,
+                borderwidth=1,
+                borderpad=3,
+            )
+
+        apply_plotly_theme(fig, height=500)
+        fig.update_layout(
+            hovermode="x unified",
+            margin=dict(t=76, b=72, l=45, r=25),
+            legend=dict(
+                orientation="h",
+                yanchor="top",
+                y=-0.16,
+                xanchor="center",
+                x=0.5,
+                title_text="",
+            ),
+        )
+        st.plotly_chart(fig, width="stretch")
+
+        # Event Timeline Expander
+        if show_events:
+            if active_events:
+                with st.expander(
+                    f"Key Historical Events in Selected Period ({len(active_events)})",
+                    icon=":material/timeline:",
+                    expanded=True,
+                ):
+                    for ev in active_events:
+                        badge = html.escape(ev.get("badge", ""))
+                        title = html.escape(ev.get("title", ""))
+                        date_str = html.escape(ev.get("date", ""))
+                        desc = html.escape(ev.get("description", ""))
+                        color = ev.get("color", "#0F766E")
+                        st.markdown(
+                            f"""
+                            <div class="zh-timeline-item" style="border-left-color: {color};">
+                                <div class="zh-timeline-meta">
+                                    <span class="zh-timeline-date">{date_str}</span>
+                                    <span class="zh-timeline-badge" style="background: {color};">{badge}</span>
+                                    <strong>{title}</strong>
+                                </div>
+                                <p class="zh-timeline-desc">{desc}</p>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+            else:
+                st.info(
+                    "No key historical events recorded within the selected period. "
+                    "Widen the date range or switch to 'All Categories'."
+                )
+
+    # Data table inside collapsible section or clean subheader
+    st.space("small")
+    with st.expander("View Raw Weekly Price Data", icon=":material/table_rows:", expanded=False):
+        drop_cols = [c for c in ["diesel_eastmsia", "series_type"] if c in filtered_df.columns]
+        table_df = filtered_df.drop(columns=drop_cols).sort_values(by="date", ascending=False)
+        st.dataframe(
+            data=table_df,
+            width="stretch",
+            column_config={"date": st.column_config.DateColumn("Date")},
+            hide_index=True,
+        )
+
+    last_updated = df["date"].max().strftime("%Y-%m-%d")
+    render_footer(
+        left_text=f"Data last updated: {last_updated}",
+        source_label="DOSM Open API",
+        source_url="https://api.data.gov.my/data-catalogue?meta=True&filter=level@series_type&id=fuelprice",
+    )

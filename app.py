@@ -1,110 +1,194 @@
 import streamlit as st
-from modules.setup import initialise_page
-from modules.utils.generative_ai import initialise_quotas
-
-page_title = "Azzubair's Webapp"
-initialise_page(
-    page_title=page_title,
-    page_icon="😎",
-    layout='wide'
+from modules.setup import initialise_page, render_sidebar_profile
+from modules.utils.generative_ai import (
+    AVAILABLE_MODELS,
+    DEFAULT_MODEL,
+    MODEL_QUOTAS,
+    initialise_quotas,
+    is_api_key_configured,
 )
 
-# Initialize quotas in session state
+initialise_page(
+    page_title="ZubairHub · Azzubair Azeman",
+    page_icon="🧭",
+    layout="wide",
+)
+
+# Initialize Gemini session quotas and default model
 initialise_quotas()
+if "selected_model" not in st.session_state:
+    st.session_state.selected_model = DEFAULT_MODEL
 
-st.sidebar.title('Navigation')
 
+# Lazy page loaders keep initial boot fast by deferring heavy ML/CV imports
 def render_intro():
     from modules.introduction import intro
     intro()
 
-def render_family_graph():
-    from modules.social_graph import family_graph
-    family_graph()
-
-def render_detect_object():
-    from modules.computer_vision import detect_object
-    detect_object()
-
-def render_parse_document():
-    from modules.natural_language import parse_document
-    parse_document()
-
-def render_extract_text():
-    from modules.computer_vision import extract_text
-    extract_text()
 
 def render_generative_ai():
     from modules.artificial_intelligence import generative_ai
     generative_ai()
 
+
 def render_bank_statement_parser():
     from modules.bank_parser import bank_statement_parser
     bank_statement_parser()
 
-def render_weather_forecast():
-    from modules.weather_forecast import weather_forecast
-    weather_forecast()
+
+def render_detect_object():
+    from modules.computer_vision import detect_object
+    detect_object()
+
+
+def render_extract_text():
+    from modules.computer_vision import extract_text
+    extract_text()
+
+
+def render_parse_document():
+    from modules.natural_language import parse_document
+    parse_document()
+
 
 def render_fuel_price():
     from modules.fuel_price import fuel_price
     fuel_price()
 
+
+def render_weather_forecast():
+    from modules.weather_forecast import weather_forecast
+    weather_forecast()
+
+
+def render_family_graph():
+    from modules.social_graph import family_graph
+    family_graph()
+
+
 def render_transform_sap_data():
     from modules.personal import transform_sap_data
     transform_sap_data()
 
-page_names_to_func = {
-    '📌 Introduction': render_intro,
-    '👨‍👩‍👧‍👦 Family Graph': render_family_graph,
-    '📷 Object Detection': render_detect_object,
-    '📄 Document Parsing': render_parse_document,
-    '🔍 Text Extraction': render_extract_text,
-    '🔮 Generative AI': render_generative_ai,
-    '🏦 Bank Statement Parser': render_bank_statement_parser,
-    '🌥️ Weather Forecast': render_weather_forecast,
-    '⛽ Fuel Price': render_fuel_price,
-    '💼 Personal': render_transform_sap_data,
+
+# Grouped multipage navigation with clean URL routes and Material icons
+PAGES = {
+    "Overview": [
+        st.Page(
+            render_intro,
+            title="Introduction",
+            icon=":material/home:",
+            url_path="introduction",
+            default=True,
+        ),
+    ],
+    "AI & Vision": [
+        st.Page(
+            render_generative_ai,
+            title="Generative AI",
+            icon=":material/auto_awesome:",
+            url_path="generative-ai",
+        ),
+        st.Page(
+            render_bank_statement_parser,
+            title="Bank Statement Parser",
+            icon=":material/account_balance:",
+            url_path="bank-statement-parser",
+        ),
+        st.Page(
+            render_detect_object,
+            title="Object Detection",
+            icon=":material/center_focus_strong:",
+            url_path="object-detection",
+        ),
+        st.Page(
+            render_extract_text,
+            title="Text Extraction (OCR)",
+            icon=":material/document_scanner:",
+            url_path="text-extraction",
+        ),
+        st.Page(
+            render_parse_document,
+            title="Document Parsing",
+            icon=":material/description:",
+            url_path="document-parsing",
+        ),
+    ],
+    "Malaysia Open Data": [
+        st.Page(
+            render_fuel_price,
+            title="Fuel Price Trends",
+            icon=":material/local_gas_station:",
+            url_path="fuel-price",
+        ),
+        st.Page(
+            render_weather_forecast,
+            title="Weather Forecast",
+            icon=":material/partly_cloudy_day:",
+            url_path="weather-forecast",
+        ),
+    ],
+    "Tools & Graph": [
+        st.Page(
+            render_family_graph,
+            title="Family Graph",
+            icon=":material/hub:",
+            url_path="family-graph",
+        ),
+        st.Page(
+            render_transform_sap_data,
+            title="SAP Data Transformer",
+            icon=":material/table_chart:",
+            url_path="sap-transformer",
+        ),
+    ],
 }
 
-project_select = st.sidebar.radio('Select project to display:', (list(page_names_to_func.keys())))
+# Expose page objects for direct quick-launch links from the Home page
+st.session_state["zh_pages"] = {
+    page.url_path: page
+    for group in PAGES.values()
+    for page in group
+}
 
-st.sidebar.markdown("---")
+active_page = st.navigation(PAGES, position="sidebar", expanded=True)
 
-# Model Configuration with Quota Info - ONLY for Bank Statement Parser
-if project_select == '🏦 Bank Statement Parser':
-    st.sidebar.subheader("Model Configuration")
-    MODELS = {
-        "Gemini 2.0 Flash": "gemini-2.0-flash",
-        "Gemini 1.5 Flash": "gemini-1.5-flash",
-    }
-    selected_model_display = st.sidebar.selectbox(
-        "Select Model:",
-        options=list(MODELS.keys()),
-        index=0  # Default to 2.0 Flash
-    )
-    selected_model_id = MODELS[selected_model_display]
-    st.session_state.selected_model = selected_model_id
+# Sidebar profile card & contextual AI model configuration
+with st.sidebar:
+    render_sidebar_profile()
 
-    # Display Quota Left
-    if 'quota_usage' in st.session_state and selected_model_id in st.session_state.quota_usage:
-        quota = st.session_state.quota_usage[selected_model_id]
-        total_rpd = 1500 # Default total RPD for Free Tier
-        percentage = (quota['RPD_left'] / total_rpd) * 100
-        st.sidebar.metric(
-            "Quota Left (RPD)", 
-            f"{quota['RPD_left']} / {total_rpd}", 
-            f"{percentage:.1f}%"
+    if active_page.url_path in {"generative-ai", "bank-statement-parser"}:
+        st.divider()
+        st.caption("GEMINI MODEL")
+        model_names = list(AVAILABLE_MODELS.keys())
+        current_id = st.session_state.get("selected_model", DEFAULT_MODEL)
+        current_index = next(
+            (i for i, k in enumerate(model_names) if AVAILABLE_MODELS[k] == current_id),
+            0,
         )
-        st.sidebar.caption("RPD = Requests Per Day (Free Tier estimate)")
+        selected_display = st.selectbox(
+            "Model",
+            options=model_names,
+            index=current_index,
+            label_visibility="collapsed",
+        )
+        selected_model_id = AVAILABLE_MODELS[selected_display]
+        st.session_state.selected_model = selected_model_id
 
-    st.sidebar.markdown("---")
-else:
-    # Ensure a default model is set for other modules that might use it
-    if 'selected_model' not in st.session_state:
-        st.session_state.selected_model = "gemini-2.0-flash"
+        if is_api_key_configured():
+            st.badge("API key ready", icon=":material/check_circle:", color="green")
+        else:
+            st.badge("API key missing", icon=":material/warning:", color="orange")
 
-page_names_to_func[project_select]()
+        quota = st.session_state.get("quota_usage", {}).get(selected_model_id)
+        if quota:
+            total_rpd = quota.get("RPD_total", MODEL_QUOTAS.get(selected_model_id, {}).get("RPD", 250))
+            pct = (quota["RPD_left"] / total_rpd) * 100 if total_rpd else 0.0
+            st.metric(
+                "Session Quota (RPD)",
+                f"{quota['RPD_left']} / {total_rpd}",
+                f"{pct:.0f}% left",
+                delta_color="off",
+            )
 
-
-
+active_page.run()

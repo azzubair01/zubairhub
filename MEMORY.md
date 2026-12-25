@@ -3,30 +3,23 @@
 ## Overview
 - **Repository:** zubairhub
 - **Initialized:** 2026-10-09
+- **Runtime:** Python 3.14 (`runtime.txt`, `pyproject.toml`, `justfile`, `.devcontainer/devcontainer.json`)
 
-## Active Tickets & Workflows
-- **Completed Review & Refactoring Sprint:**
-  - `ZH-101` (`90a84ec`): Fixed `runtime.txt` encoding (converted from UTF-16LE with BOM to UTF-8 `python-3.13`), added `reportlab>=4.0.0` dependency to `requirements.txt`.
-  - `ZH-102` (`918ae11`): Updated Gemini model from non-existent `gemini-3.5-flash` to `gemini-2.0-flash`, added safe-guard to `Client` initialization when `GEMINI_API_KEY` is absent.
-  - `ZH-103` (`16f9e9d`): Replaced invalid `width="stretch"` Streamlit parameter with `use_container_width=True` across 6 modules.
-  - `ZH-104` (`f0a51c4`): Fixed URL construction (`os.path.join` replaced with `/`), 1-element tuple unpacking crash on date picker, and footer `df` `UnboundLocalError` in `modules/fuel_price.py`.
-  - `ZH-105` (`fb8b0ca`): Implemented lazy page rendering in `app.py` and `@st.cache_resource` for `DetrObjectDetection` in `modules/computer_vision.py` (slashing app startup import time from ~15s to 1.41s).
-  - `ZH-106` (`0d018b3`): Implemented `try...finally` temporary file cleanup (`os.unlink`) in `computer_vision.py` and `natural_language.py`; added context manager protocol (`__enter__`, `__exit__`) and handle resetting to `PDFExtractor` in `modules/utils/document_parser.py`.
-  - `ZH-107` (`ed2227d`): Updated `.gitignore` to exclude `venv_x86_64/`, `Untitled.ipynb`, `prasarana_route.ipynb`, `*.xlsx.bak`; restored weather forecast image handling and tracked lightweight image assets in `images/`.
-  - `ZH-110` (`fb41474`): Added historical events overlay with vertical dashed badges on Plotly chart, category filtering, and interactive timeline expander in `modules/fuel_price.py` powered by `modules/fuel_price_data/events.json`.
-  - `ZH-112` (`026826d`): Fixed event markers rendering using native Plotly shapes and annotations anchored to `paper`, staggered overlapping badges with `yshift`, widened default date range to full dataset history, resolved path via `__file__`, and added empty state feedback.
-  - `ZH-113`: Migrated deprecated `use_container_width=True` to modern `width='stretch'` across all Streamlit UI components (`st.image`, `st.dataframe`, `st.plotly_chart`, `st.data_editor`, `st.download_button`).
+## Completed Sprints & Changes
+- **Codebase Cleanup & Features (`ZH-101`–`ZH-114`)**:
+  - Fixed `runtime.txt` encoding, added `reportlab`, safe-guarded Gemini client init, resolved fuel price bugs, added lazy page loading & `@st.cache_resource` for DETR, added `try...finally` temp file cleanup and `PDFExtractor` context manager, added historical events overlay (`events.json`), and migrated deprecated `use_container_width=True` to `width='stretch'`.
+- **Python 3.14 Upgrade, Dependency Modernization & UI/UX Overhaul (2026-12-25)**:
+  - Upgraded runtime to **Python 3.14** across `runtime.txt`, `pyproject.toml`, `justfile`, and `.devcontainer/devcontainer.json`.
+  - Upgraded all dependencies in `requirements.txt` for Python 3.14 & Streamlit Community Cloud: `streamlit>=1.69.0`, `google-genai>=3.12.0`, `pandas>=3.1.0`, `numpy>=2.5.0`, `plotly>=7.3.0`, `transformers>=5.27.0`, `torch==2.16.0+cpu` + `torchvision==0.29.2+cpu` on Linux via `--find-links` (avoids ~2.5GB CUDA downloads on CPU-only Streamlit Cloud while keeping standard PyPI resolution on macOS/Windows and remaining compatible with both `uv` and `pip`), `opencv-python-headless>=5.1.0`, `pymupdf>=2.3`, `streamlit-pdf-viewer>=0.0.30`, `networkx>=3.7`, `pillow>=13.0.0`, `reportlab>=5.2.0`. Removed unused `pyautogui`, `seaborn`, and `tqdm`; cleaned up `packages.txt`.
+  - Updated `modules/utils/generative_ai.py` to support both `os.getenv("GEMINI_API_KEY")` and `st.secrets` (Streamlit Cloud), modern `types.Part.from_bytes` API, and active Gemini 2.5 Flash / 2.5 Flash Lite / 2.0 Flash models.
+  - Fixed `id2label` indexing bug in `modules/utils/object_detection.py` and added dynamic runtime confidence thresholds + structured JSON detections.
+  - Upgraded `app.py` to native `st.navigation()` + `st.Page()` grouped sections with Material icons and deep-linkable URL routes while preserving lazy module imports.
+  - Configured dual Light & Dark themes (`[theme.light]`, `[theme.dark]`, sidebar overrides, Google Fonts `Inter` / `Plus Jakarta Sans` / `JetBrains Mono`, radii, and chart categorical colors) in `.streamlit/config.toml`.
+  - Added centralized `modules/styles.py` design system with `st.context.theme`-aware `--zh-*` tokens, smooth `cubic-bezier(0.22, 1, 0.36, 1)` page entrance animations (`zhFadeUp`), animated skill bars, hover micro-interactions, `prefers-reduced-motion` support, and unified Plotly theming.
+  - Modernized all 9 feature modules with `st.card`, `st.segmented_control`, `st.pills`, `st.status`, `st.toast`, KPI strips, and responsive tabbed workflows.
 
 ## Architectural Decisions & Notes
-- Added `justfile` with ARM64-compliant commands (`setup`, `setup-uv`, `run`) adhering to Apple Silicon conventions.
-- Updated global instructions in `~/.gemini/GEMINI.md` to include Skill-First Superpowers activation and Selective Subagent Delegation/Management rules.
-- Streamlit Page Routing: Use lazy callback mapping `{"Name": lambda: import_and_render()}` in `app.py` to prevent eager imports of heavy ML/torch/vision packages during initial app boot.
-- Document & Image Parsing: Always use context managers or `try...finally` with explicit `os.unlink()` for temp files created via `NamedTemporaryFile(delete=False)`.
-- Fuel Price Analytics: Event annotations in Plotly use native `fig.add_shape(type='line', x0=ev['date'], x1=ev['date'], yref='paper')` and `fig.add_annotation(x=ev['date'], y=1, yref='paper', yanchor='bottom', yshift=...)` with ISO string dates (`YYYY-MM-DD`) rather than `fig.add_vline` with numeric timestamps, guaranteeing rock-solid cross-platform rendering on Plotly datetime axes.
-- Streamlit Layout Parameters: Migrated all instances of deprecated `use_container_width=True` to modern `width='stretch'` across all UI elements (`st.image`, `st.dataframe`, `st.plotly_chart`, `st.data_editor`, `st.download_button`).
-
-
-## Deployment Status
-- Remote `origin/main` is fully up to date with local `main` (synced at commit `1627b0c`).
-- GitHub authentication verified via Personal Access Token (PAT).
-- Working tree is clean.
+- **Streamlit Cloud + PyTorch CPU**: Always use `--find-links https://download.pytorch.org/whl/cpu/torch/` (and `torchvision`) rather than `--extra-index-url https://download.pytorch.org/whl/cpu`, because PyTorch's index mirrors older versions of common packages like `requests` which breaks `uv`'s default `first-index` resolution strategy.
+- **Streamlit 1.69 CSS Variables**: Streamlit 1.69 does not expose `--primary-color` / `--text-color` on `:root` (Emotion CSS-in-JS). Define explicit `--zh-*` custom properties in `modules/styles.py` driven by `st.context.theme.type` so custom HTML/CSS components adapt cleanly across Light and Dark modes.
+- **Streamlit Page Routing**: Keep lazy callable wrappers (`st.Page(render_xxx, ...)`) in `app.py` so heavy ML/CV packages (`torch`, `transformers`, `cv2`) are never imported during app boot (~1.35s startup).
+- **Fuel Price Plotly Annotations**: Place the horizontal legend below the chart (`y=-0.16`) and cycle event badges across 3 vertical `yshift` tiers (`[2, 24, 46]`) with ISO string dates to avoid badge-to-badge or badge-to-legend collisions.
