@@ -5,6 +5,7 @@ description = "Azzubair's personal data, computer vision, and AI web toolkit bui
 requires-python = ">=3.14"
 dependencies = [
     "streamlit>=1.69.0,<2",
+    "Authlib>=1.10.0,<2",
     "pillow>=13.0.0,<14",
     "requests>=2.34.0,<3",
     "networkx>=3.7,<4",

@@ -2,8 +2,9 @@
 --find-links https://download.pytorch.org/whl/cpu/torch/
 --find-links https://download.pytorch.org/whl/cpu/torchvision/
 
-# Web framework & PDF viewer
+# Web framework, Auth & PDF viewer
 streamlit>=1.69.0,<2
+Authlib>=1.10.0,<2
 streamlit-pdf-viewer>=0.0.30,<1
 watchdog>=7.1.0,<8
 

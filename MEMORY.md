@@ -24,6 +24,9 @@
   - Replaced plaintext shared disk caching (`modules/cache`) in `modules/utils/generative_ai.py` with a bounded in-memory TTL cache, enforced process-wide RPM/RPD rate limiting + per-session caps, added optional session-only BYOK API key support in the sidebar, and sanitized API errors.
   - Isolated `modules/social_graph.py` edits to `st.session_state` (read-only base Excel load + Reset & sanitized Excel download) to prevent unauthenticated global file mutation and ZIP corruption.
   - Hardened `bank_parser.py` (15-page PDF cap, disabled caching for user uploads, strict JSON schema validation, safe regex search, CSV formula neutralization), `natural_language.py` (empty-PDF guard + sanitized exports), `fuel_price.py` / `weather_forecast.py` (defensive API schema/numeric coercion + hex color validation), and `personal.py` (resilient date/time parsing + sanitized filenames & Excel exports).
+- **Private Owner Authentication & Access Auditing (`ZH-118`)**:
+  - Added `Authlib>=1.10.0,<2` to `requirements.txt` and `pyproject.toml`, added `.streamlit/secrets.toml` to `.gitignore`, and created `.streamlit/secrets.toml.example`.
+  - Implemented `modules/auth.py` with fail-closed Google OIDC login (`st.login` / `st.user` / `st.logout`), strict `email_verified` + `ALLOWED_EMAILS` allowlist enforcement before `st.navigation()` in `app.py`, sidebar Access Log viewer (MYT timestamps, allowed/denied status, email, IP), server logging, optional async Discord/Slack/Telegram webhook alerts, and explicit `AUTH_DEV_BYPASS=true` opt-in for local dev.
 
 ## Architectural Decisions & Notes
 - **Streamlit Cloud + PyTorch CPU**: Always use `--find-links https://download.pytorch.org/whl/cpu/torch/` (and `torchvision`) rather than `--extra-index-url https://download.pytorch.org/whl/cpu`, because PyTorch's index mirrors older versions of common packages like `requests` which breaks `uv`'s default `first-index` resolution strategy.

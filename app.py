@@ -1,4 +1,5 @@
 import streamlit as st
+from modules.auth import render_auth_sidebar_controls, require_auth
 from modules.setup import initialise_page, render_sidebar_profile
 from modules.utils.generative_ai import (
     AVAILABLE_MODELS,
@@ -14,6 +15,9 @@ initialise_page(
     page_icon="🧭",
     layout="wide",
 )
+
+# Enforce Google OIDC authentication + strict email allowlist before loading navigation or pages
+authenticated_user = require_auth()
 
 # Initialize Gemini session quotas and default model
 initialise_quotas()
@@ -154,9 +158,10 @@ st.session_state["zh_pages"] = {
 
 active_page = st.navigation(PAGES, position="sidebar", expanded=True)
 
-# Sidebar profile card & contextual AI model configuration
+# Sidebar profile card, auth controls & contextual AI model configuration
 with st.sidebar:
     render_sidebar_profile()
+    render_auth_sidebar_controls(authenticated_user)
 
     if active_page.url_path in {"generative-ai", "bank-statement-parser"}:
         st.divider()
